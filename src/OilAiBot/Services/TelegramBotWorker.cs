@@ -1,11 +1,11 @@
-using OilBot.Demo.Data;
-using OilBot.Demo.Entities;
+using OilAiBot.Data;
+using OilAiBot.Entities;
 using Telegram.Bot;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
-namespace OilBot.Demo.Services;
+namespace OilAiBot.Services;
 
 public sealed class TelegramBotWorker(
     ITelegramBotClient botClient,

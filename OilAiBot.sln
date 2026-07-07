@@ -3,7 +3,7 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OilBot.Demo", "OilBot.Demo\OilBot.Demo.csproj", "{BCB57411-D00E-4B9E-BD57-996D45AC0979}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OilAiBot", "src\OilAiBot\OilAiBot.csproj", "{BCB57411-D00E-4B9E-BD57-996D45AC0979}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

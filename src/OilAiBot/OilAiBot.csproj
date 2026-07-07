@@ -4,7 +4,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UserSecretsId>dotnet-OilBot.Demo-b6dfa553-e141-4afb-8d78-e0dc9853270a</UserSecretsId>
+    <UserSecretsId>dotnet-OilAiBot-local</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

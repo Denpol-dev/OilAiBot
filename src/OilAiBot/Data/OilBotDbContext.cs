@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
-using OilBot.Demo.Entities;
+using OilAiBot.Entities;
 
-namespace OilBot.Demo.Data;
+namespace OilAiBot.Data;
 
 public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) : DbContext(options)
 {

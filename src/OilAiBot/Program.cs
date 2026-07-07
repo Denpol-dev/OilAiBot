@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using OilBot.Demo.Data;
-using OilBot.Demo.Options;
-using OilBot.Demo.Services;
+using OilAiBot.Data;
+using OilAiBot.Options;
+using OilAiBot.Services;
 using Telegram.Bot;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -38,7 +38,7 @@ var host = builder.Build();
 
 await ApplyDatabaseMigrationsAsync(host);
 
-var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OilBot.Demo");
+var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OilAiBot");
 logger.LogInformation("Application started");
 
 await host.RunAsync();

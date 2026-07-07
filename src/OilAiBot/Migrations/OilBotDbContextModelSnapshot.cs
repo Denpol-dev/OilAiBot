@@ -2,21 +2,18 @@
 using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
-using OilBot.Demo.Data;
+using OilAiBot.Data;
 
 #nullable disable
 
-namespace OilBot.Demo.Migrations
+namespace OilAiBot.Migrations
 {
     [DbContext(typeof(OilBotDbContext))]
-    [Migration("20260707173739_InitialCreate")]
-    partial class InitialCreate
+    partial class OilBotDbContextModelSnapshot : ModelSnapshot
     {
-        /// <inheritdoc />
-        protected override void BuildTargetModel(ModelBuilder modelBuilder)
+        protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
             modelBuilder
@@ -25,7 +22,7 @@ namespace OilBot.Demo.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("OilBot.Demo.Entities.BotMessage", b =>
+            modelBuilder.Entity("OilAiBot.Entities.BotMessage", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()

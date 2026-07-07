@@ -1,4 +1,4 @@
-namespace OilBot.Demo.Entities;
+namespace OilAiBot.Entities;
 
 public sealed class BotMessage
 {

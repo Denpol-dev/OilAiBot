@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace OilBot.Demo.Migrations
+namespace OilAiBot.Migrations
 {
     /// <inheritdoc />
     public partial class InitialCreate : Migration

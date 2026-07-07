@@ -1,4 +1,4 @@
-namespace OilBot.Demo.Options;
+namespace OilAiBot.Options;
 
 public sealed class TelegramOptions
 {

@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 
-namespace OilBot.Demo.Data;
+namespace OilAiBot.Data;
 
 public sealed class OilBotDbContextFactory : IDesignTimeDbContextFactory<OilBotDbContext>
 {
