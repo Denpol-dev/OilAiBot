@@ -92,7 +92,7 @@ public sealed class TelegramBotWorker(
     {
         if (userText.Trim().Equals("/start", StringComparison.OrdinalIgnoreCase))
         {
-            return "Привет! Я демо-бот подбора моторного масла. Напишите марку, модель, год и двигатель, если знаете.";
+            return "Привет! Я бот подбора моторного масла. Напишите марку, модель, год и двигатель, если знаете.";
         }
 
         return $"Пока я только проверяю связь. Получил сообщение: {userText}";
