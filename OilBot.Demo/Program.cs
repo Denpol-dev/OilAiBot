@@ -1,0 +1,56 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using OilBot.Demo.Data;
+using OilBot.Demo.Options;
+using OilBot.Demo.Services;
+using Telegram.Bot;
+
+var builder = Host.CreateApplicationBuilder(args);
+
+builder.Services.Configure<TelegramOptions>(
+    builder.Configuration.GetSection(TelegramOptions.SectionName));
+builder.Services.Configure<OllamaOptions>(
+    builder.Configuration.GetSection(OllamaOptions.SectionName));
+
+var postgresConnectionString = builder.Configuration.GetConnectionString("Postgres")
+    ?? throw new InvalidOperationException("Connection string 'Postgres' is not configured.");
+
+builder.Services.AddDbContext<OilBotDbContext>(options =>
+    options.UseNpgsql(postgresConnectionString));
+
+builder.Services.AddSingleton<ITelegramBotClient>(serviceProvider =>
+{
+    var telegramOptions = serviceProvider.GetRequiredService<IOptions<TelegramOptions>>().Value;
+
+    if (string.IsNullOrWhiteSpace(telegramOptions.BotToken)
+        || telegramOptions.BotToken == "PUT_TOKEN_HERE")
+    {
+        throw new InvalidOperationException(
+            "Telegram bot token is not configured. Set Telegram:BotToken before running the bot.");
+    }
+
+    return new TelegramBotClient(telegramOptions.BotToken);
+});
+
+builder.Services.AddHostedService<TelegramBotWorker>();
+
+var host = builder.Build();
+
+await ApplyDatabaseMigrationsAsync(host);
+
+var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OilBot.Demo");
+logger.LogInformation("Application started");
+
+await host.RunAsync();
+
+static async Task ApplyDatabaseMigrationsAsync(IHost host)
+{
+    using var scope = host.Services.CreateScope();
+    var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>()
+        .CreateLogger("DatabaseMigration");
+    var dbContext = scope.ServiceProvider.GetRequiredService<OilBotDbContext>();
+
+    logger.LogInformation("Applying database migrations");
+    await dbContext.Database.MigrateAsync();
+    logger.LogInformation("Database migrations applied");
+}
