@@ -58,7 +58,9 @@ public sealed class OllamaCarInfoParser(
                     (int)response.StatusCode,
                     rawResponseBody);
 
-                return CreateEmptyResult(rawResponseBody);
+                return CreateFailureResult(
+                    rawResponseBody,
+                    "Ollama returned HTTP status code");
             }
 
             OllamaChatResponse? chatResponse;
@@ -72,7 +74,9 @@ public sealed class OllamaCarInfoParser(
             catch (JsonException exception)
             {
                 logger.LogWarning(exception, "Failed to deserialize Ollama HTTP response envelope");
-                return CreateEmptyResult(rawResponseBody);
+                return CreateFailureResult(
+                    rawResponseBody,
+                    "Failed to deserialize Ollama response");
             }
 
             var modelResponse = chatResponse?.Message?.Content ?? rawResponseBody;
@@ -81,7 +85,9 @@ public sealed class OllamaCarInfoParser(
             if (json is null)
             {
                 logger.LogWarning("Ollama response did not contain JSON: {ModelResponse}", modelResponse);
-                return CreateEmptyResult(modelResponse);
+                return CreateFailureResult(
+                    modelResponse,
+                    "Ollama response did not contain JSON");
             }
 
             CarInfoDraft? draft;
@@ -93,17 +99,22 @@ public sealed class OllamaCarInfoParser(
             catch (JsonException exception)
             {
                 logger.LogWarning(exception, "Failed to deserialize JSON returned by Ollama: {Json}", json);
-                return CreateEmptyResult(modelResponse);
+                return CreateFailureResult(
+                    modelResponse,
+                    "Failed to deserialize Ollama JSON");
             }
 
             if (draft is null)
             {
                 logger.LogWarning("Ollama JSON was empty: {Json}", json);
-                return CreateEmptyResult(modelResponse);
+                return CreateFailureResult(
+                    modelResponse,
+                    "Failed to deserialize Ollama JSON");
             }
 
             return new CarInfoParseResult
             {
+                IsSuccess = true,
                 Brand = draft.Brand,
                 Model = draft.Model,
                 Year = draft.Year,
@@ -116,7 +127,7 @@ public sealed class OllamaCarInfoParser(
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogError(exception, "Failed to parse car info through Ollama");
-            return CreateEmptyResult(exception.Message);
+            return CreateFailureResult(string.Empty, exception.Message);
         }
     }
 
@@ -149,10 +160,14 @@ public sealed class OllamaCarInfoParser(
         return text[jsonStart..(jsonEnd + 1)];
     }
 
-    private static CarInfoParseResult CreateEmptyResult(string rawModelResponse)
+    private static CarInfoParseResult CreateFailureResult(
+        string rawModelResponse,
+        string errorMessage)
     {
         return new CarInfoParseResult
         {
+            IsSuccess = false,
+            ErrorMessage = errorMessage,
             RawModelResponse = rawModelResponse
         };
     }

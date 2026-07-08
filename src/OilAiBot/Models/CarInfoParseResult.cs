@@ -4,6 +4,10 @@ namespace OilAiBot.Models;
 
 public sealed class CarInfoParseResult
 {
+    public bool IsSuccess { get; set; }
+
+    public string? ErrorMessage { get; set; }
+
     [JsonPropertyName("brand")]
     public string? Brand { get; set; }
 

@@ -1,5 +1,3 @@
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using OilAiBot.Data;
 using OilAiBot.Entities;
 using OilAiBot.Models;
@@ -18,11 +16,6 @@ public sealed class TelegramBotWorker(
 {
     private const string UserRole = "User";
     private const string AssistantRole = "Assistant";
-    private static readonly JsonSerializerOptions ReplyJsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -107,31 +100,55 @@ public sealed class TelegramBotWorker(
         var parseResult = await carInfoParser.ParseAsync(userText, cancellationToken);
 
         logger.LogInformation(
-            "Parsed car info: Brand={Brand}, Model={Model}, Year={Year}, Engine={Engine}, MileageKm={MileageKm}, Usage={Usage}",
+            "Parsed car info: IsSuccess={IsSuccess}, Brand={Brand}, Model={Model}, Year={Year}, Engine={Engine}, MileageKm={MileageKm}, Usage={Usage}, ErrorMessage={ErrorMessage}",
+            parseResult.IsSuccess,
             parseResult.Brand,
             parseResult.Model,
             parseResult.Year,
             parseResult.Engine,
             parseResult.MileageKm,
-            parseResult.Usage);
+            parseResult.Usage,
+            parseResult.ErrorMessage);
 
         return BuildParseReply(parseResult);
     }
 
     private static string BuildParseReply(CarInfoParseResult parseResult)
     {
-        var response = new CarInfoDraft
+        if (!parseResult.IsSuccess)
         {
-            Brand = parseResult.Brand,
-            Model = parseResult.Model,
-            Year = parseResult.Year,
-            Engine = parseResult.Engine,
-            MileageKm = parseResult.MileageKm,
-            Usage = parseResult.Usage
-        };
+            return "Сейчас не смог обратиться к локальной ИИ-модели или разобрать её ответ. Проверьте, что Ollama запущена.";
+        }
 
-        var json = JsonSerializer.Serialize(response, ReplyJsonOptions);
-        return $"Распознал данные автомобиля:\n{json}";
+        if (parseResult.Brand is null
+            && parseResult.Model is null
+            && parseResult.Year is null
+            && parseResult.Engine is null
+            && parseResult.MileageKm is null
+            && parseResult.Usage is null)
+        {
+            return "Пока не смог уверенно распознать автомобиль. Напишите, пожалуйста, марку, модель и год чуть точнее.";
+        }
+
+        return
+            "Я понял так:\n" +
+            $"Марка: {FormatValue(parseResult.Brand)}\n" +
+            $"Модель: {FormatValue(parseResult.Model)}\n" +
+            $"Год: {FormatValue(parseResult.Year)}\n" +
+            $"Двигатель: {FormatValue(parseResult.Engine)}\n" +
+            $"Пробег: {FormatMileage(parseResult.MileageKm)}\n" +
+            $"Режим: {FormatValue(parseResult.Usage)}\n\n" +
+            "Пока это только тест распознавания.";
+    }
+
+    private static string FormatMileage(int? mileageKm)
+    {
+        return mileageKm.HasValue ? $"{mileageKm.Value} км" : "не распознано";
+    }
+
+    private static string FormatValue<T>(T? value)
+    {
+        return value?.ToString() ?? "не распознано";
     }
 
     private async Task SaveMessageAsync(
