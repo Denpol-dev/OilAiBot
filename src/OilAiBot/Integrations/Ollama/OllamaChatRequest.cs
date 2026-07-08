@@ -12,4 +12,7 @@ public sealed class OllamaChatRequest
 
     [JsonPropertyName("messages")]
     public IReadOnlyList<OllamaChatMessageDto> Messages { get; set; } = Array.Empty<OllamaChatMessageDto>();
+
+    [JsonPropertyName("options")]
+    public OllamaChatOptionsDto? Options { get; set; }
 }

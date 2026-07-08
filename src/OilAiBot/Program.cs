@@ -31,6 +31,9 @@ builder.Services.AddHttpClient<ICarInfoParser, OllamaCarInfoParser>((serviceProv
     httpClient.BaseAddress = new Uri(ollamaOptions.BaseUrl.TrimEnd('/') + "/");
 });
 
+builder.Services.AddScoped<IVehicleDraftService, VehicleDraftService>();
+builder.Services.AddScoped<IDialogService, DialogService>();
+
 builder.Services.AddSingleton<ITelegramBotClient>(serviceProvider =>
 {
     var telegramOptions = serviceProvider.GetRequiredService<IOptions<TelegramOptions>>().Value;

@@ -18,7 +18,21 @@ public sealed class OllamaCarInfoParser(
         "Отвечай только JSON без пояснений. " +
         "Ключи: brand, model, year, engine, mileageKm, usage. " +
         "Если данных нет, ставь null. " +
-        "Не подбирай масло. Не консультируй. Не выдумывай данные.";
+        "Если пользователь пишет год двумя цифрами, например \"18 год\", \"18 года\", \"21 год\", \"21 года\", \"25 года\", интерпретируй это как год выпуска автомобиля. " +
+        "Двузначные годы от 00 до 29 превращай в 2000-2029. " +
+        "Двузначные годы от 80 до 99 превращай в 1980-1999. " +
+        "\"21 год\" в фразах типа \"сантафе, 21 год\" означает 2021, а не возраст машины. " +
+        "Не вычисляй год выпуска из возраста, если пользователь явно не написал \"машине 5 лет\", \"ей 7 лет\", \"авто 10 лет\". " +
+        "Строковые значения brand, model, engine, usage возвращай без лишних пробелов. " +
+        "Если сообщение пользователя не содержит новых данных об автомобиле, всё равно верни валидный JSON. " +
+        "В этом случае все поля должны быть null. " +
+        "Не объясняй, почему данных нет. " +
+        "Не пиши текст вне JSON. " +
+        "Ответ всегда должен быть JSON с ключами brand, model, year, engine, mileageKm, usage. " +
+        "Примеры сообщений без новых данных: \"давай продолжим\", \"что дальше\", \"ок\", \"ага\", \"понял\", \"не знаю\", если из контекста невозможно извлечь конкретное поле. " +
+        "Если данных нет, возвращай: {\"brand\":null,\"model\":null,\"year\":null,\"engine\":null,\"mileageKm\":null,\"usage\":null}. " +
+        "Не подбирай масло. Не консультируй. Не выдумывай данные. " +
+        "Возвращай только JSON.";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -40,7 +54,11 @@ public sealed class OllamaCarInfoParser(
                 [
                     new OllamaChatMessageDto("system", SystemPrompt),
                     new OllamaChatMessageDto("user", $"Текст клиента: \"{userText}\". Верни JSON.")
-                ]
+                ],
+                Options = new OllamaChatOptionsDto
+                {
+                    Temperature = 0
+                }
             };
 
             using var response = await httpClient.PostAsJsonAsync(
@@ -74,9 +92,7 @@ public sealed class OllamaCarInfoParser(
             catch (JsonException exception)
             {
                 logger.LogWarning(exception, "Failed to deserialize Ollama HTTP response envelope");
-                return CreateFailureResult(
-                    rawResponseBody,
-                    "Failed to deserialize Ollama response");
+                return CreateNoDataResult(rawResponseBody);
             }
 
             var modelResponse = chatResponse?.Message?.Content ?? rawResponseBody;
@@ -85,9 +101,7 @@ public sealed class OllamaCarInfoParser(
             if (json is null)
             {
                 logger.LogWarning("Ollama response did not contain JSON: {ModelResponse}", modelResponse);
-                return CreateFailureResult(
-                    modelResponse,
-                    "Ollama response did not contain JSON");
+                return CreateNoDataResult(modelResponse);
             }
 
             CarInfoDraft? draft;
@@ -99,28 +113,24 @@ public sealed class OllamaCarInfoParser(
             catch (JsonException exception)
             {
                 logger.LogWarning(exception, "Failed to deserialize JSON returned by Ollama: {Json}", json);
-                return CreateFailureResult(
-                    modelResponse,
-                    "Failed to deserialize Ollama JSON");
+                return CreateNoDataResult(modelResponse);
             }
 
             if (draft is null)
             {
                 logger.LogWarning("Ollama JSON was empty: {Json}", json);
-                return CreateFailureResult(
-                    modelResponse,
-                    "Failed to deserialize Ollama JSON");
+                return CreateNoDataResult(modelResponse);
             }
 
             return new CarInfoParseResult
             {
                 IsSuccess = true,
-                Brand = draft.Brand,
-                Model = draft.Model,
+                Brand = TrimToNull(draft.Brand),
+                Model = TrimToNull(draft.Model),
                 Year = draft.Year,
-                Engine = draft.Engine,
+                Engine = TrimToNull(draft.Engine),
                 MileageKm = draft.MileageKm,
-                Usage = draft.Usage,
+                Usage = TrimToNull(draft.Usage),
                 RawModelResponse = modelResponse
             };
         }
@@ -170,5 +180,19 @@ public sealed class OllamaCarInfoParser(
             ErrorMessage = errorMessage,
             RawModelResponse = rawModelResponse
         };
+    }
+
+    private static CarInfoParseResult CreateNoDataResult(string rawModelResponse)
+    {
+        return new CarInfoParseResult
+        {
+            IsSuccess = true,
+            RawModelResponse = rawModelResponse
+        };
+    }
+
+    private static string? TrimToNull(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 }
