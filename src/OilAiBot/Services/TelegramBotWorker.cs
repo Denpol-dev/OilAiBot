@@ -1,5 +1,8 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using OilAiBot.Data;
 using OilAiBot.Entities;
+using OilAiBot.Models;
 using Telegram.Bot;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
@@ -9,11 +12,17 @@ namespace OilAiBot.Services;
 
 public sealed class TelegramBotWorker(
     ITelegramBotClient botClient,
+    ICarInfoParser carInfoParser,
     IServiceScopeFactory serviceScopeFactory,
     ILogger<TelegramBotWorker> logger) : BackgroundService
 {
     private const string UserRole = "User";
     private const string AssistantRole = "Assistant";
+    private static readonly JsonSerializerOptions ReplyJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -61,9 +70,9 @@ public sealed class TelegramBotWorker(
             telegramUserId,
             userText);
 
-        var answerText = GetAnswerText(userText);
-
         await SaveMessageAsync(telegramUserId, UserRole, userText, cancellationToken);
+
+        var answerText = await GetAnswerTextAsync(userText, cancellationToken);
 
         await client.SendMessage(
             chatId: message.Chat.Id,
@@ -88,14 +97,41 @@ public sealed class TelegramBotWorker(
         return Task.CompletedTask;
     }
 
-    private static string GetAnswerText(string userText)
+    private async Task<string> GetAnswerTextAsync(string userText, CancellationToken cancellationToken)
     {
         if (userText.Trim().Equals("/start", StringComparison.OrdinalIgnoreCase))
         {
             return "Привет! Я бот подбора моторного масла. Напишите марку, модель, год и двигатель, если знаете.";
         }
 
-        return $"Пока я только проверяю связь. Получил сообщение: {userText}";
+        var parseResult = await carInfoParser.ParseAsync(userText, cancellationToken);
+
+        logger.LogInformation(
+            "Parsed car info: Brand={Brand}, Model={Model}, Year={Year}, Engine={Engine}, MileageKm={MileageKm}, Usage={Usage}",
+            parseResult.Brand,
+            parseResult.Model,
+            parseResult.Year,
+            parseResult.Engine,
+            parseResult.MileageKm,
+            parseResult.Usage);
+
+        return BuildParseReply(parseResult);
+    }
+
+    private static string BuildParseReply(CarInfoParseResult parseResult)
+    {
+        var response = new CarInfoDraft
+        {
+            Brand = parseResult.Brand,
+            Model = parseResult.Model,
+            Year = parseResult.Year,
+            Engine = parseResult.Engine,
+            MileageKm = parseResult.MileageKm,
+            Usage = parseResult.Usage
+        };
+
+        var json = JsonSerializer.Serialize(response, ReplyJsonOptions);
+        return $"Распознал данные автомобиля:\n{json}";
     }
 
     private async Task SaveMessageAsync(

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using OilAiBot.Data;
+using OilAiBot.Integrations.Ollama;
 using OilAiBot.Options;
 using OilAiBot.Services;
 using Telegram.Bot;
@@ -17,6 +18,18 @@ var postgresConnectionString = builder.Configuration.GetConnectionString("Postgr
 
 builder.Services.AddDbContext<OilBotDbContext>(options =>
     options.UseNpgsql(postgresConnectionString));
+
+builder.Services.AddHttpClient<ICarInfoParser, OllamaCarInfoParser>((serviceProvider, httpClient) =>
+{
+    var ollamaOptions = serviceProvider.GetRequiredService<IOptions<OllamaOptions>>().Value;
+
+    if (string.IsNullOrWhiteSpace(ollamaOptions.BaseUrl))
+    {
+        throw new InvalidOperationException("Ollama BaseUrl is not configured.");
+    }
+
+    httpClient.BaseAddress = new Uri(ollamaOptions.BaseUrl.TrimEnd('/') + "/");
+});
 
 builder.Services.AddSingleton<ITelegramBotClient>(serviceProvider =>
 {
