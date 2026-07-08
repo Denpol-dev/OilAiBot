@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+using OilAiBot.Data;
 using OilAiBot.Entities;
 using OilAiBot.Models;
 
@@ -7,6 +9,8 @@ namespace OilAiBot.Services;
 public sealed class DialogService(
     ICarInfoParser carInfoParser,
     IVehicleDraftService vehicleDraftService,
+    IProductImportService productImportService,
+    OilBotDbContext dbContext,
     ILogger<DialogService> logger) : IDialogService
 {
     private const string StartMessage =
@@ -35,6 +39,26 @@ public sealed class DialogService(
         {
             await vehicleDraftService.ClearAsync(telegramUserId, cancellationToken);
             return "Хорошо, начнём заново. Напишите марку, модель и год автомобиля.";
+        }
+
+        if (normalizedText.Equals("/import-products", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var importResult = await productImportService.ImportFromSiteScriptAsync(cancellationToken);
+                return $"Импорт завершён. Добавлено: {importResult.Imported}, обновлено: {importResult.Updated}, пропущено: {importResult.Skipped}.";
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(exception, "Product import failed");
+                return $"Не удалось импортировать товары: {exception.Message}";
+            }
+        }
+
+        if (normalizedText.Equals("/products-count", StringComparison.OrdinalIgnoreCase))
+        {
+            var count = await dbContext.Products.CountAsync(cancellationToken);
+            return $"В каталоге сейчас {count} товаров.";
         }
 
         var currentDraft = await vehicleDraftService.GetOrCreateAsync(telegramUserId, cancellationToken);

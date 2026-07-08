@@ -31,6 +31,7 @@ builder.Services.AddHttpClient<ICarInfoParser, OllamaCarInfoParser>((serviceProv
     httpClient.BaseAddress = new Uri(ollamaOptions.BaseUrl.TrimEnd('/') + "/");
 });
 
+builder.Services.AddHttpClient<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<IVehicleDraftService, VehicleDraftService>();
 builder.Services.AddScoped<IDialogService, DialogService>();
 

@@ -9,10 +9,13 @@ public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) :
 
     public DbSet<VehicleDraft> VehicleDrafts => Set<VehicleDraft>();
 
+    public DbSet<Product> Products => Set<Product>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureBotMessage(modelBuilder);
         ConfigureVehicleDraft(modelBuilder);
+        ConfigureProduct(modelBuilder);
     }
 
     private static void ConfigureBotMessage(ModelBuilder modelBuilder)
@@ -68,5 +71,59 @@ public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) :
             .IsRequired();
 
         vehicleDraft.HasIndex(draft => draft.TelegramUserId);
+    }
+
+    private static void ConfigureProduct(ModelBuilder modelBuilder)
+    {
+        var product = modelBuilder.Entity<Product>();
+
+        product.ToTable("Products");
+        product.HasKey(item => item.Id);
+
+        product.Property(item => item.ExternalId)
+            .IsRequired()
+            .HasMaxLength(256);
+
+        product.Property(item => item.Name)
+            .IsRequired()
+            .HasMaxLength(512);
+
+        product.Property(item => item.Brand)
+            .HasMaxLength(128);
+
+        product.Property(item => item.Category)
+            .HasMaxLength(128);
+
+        product.Property(item => item.Sku)
+            .HasMaxLength(128);
+
+        product.Property(item => item.Source)
+            .HasMaxLength(128);
+
+        product.Property(item => item.Viscosity)
+            .HasMaxLength(32);
+
+        product.Property(item => item.ApiSpec)
+            .HasMaxLength(64);
+
+        product.Property(item => item.AceaSpec)
+            .HasMaxLength(64);
+
+        product.Property(item => item.IlsacSpec)
+            .HasMaxLength(64);
+
+        product.Property(item => item.CreatedAt)
+            .IsRequired();
+
+        product.Property(item => item.UpdatedAt)
+            .IsRequired();
+
+        product.HasIndex(item => item.ExternalId)
+            .IsUnique();
+
+        product.HasIndex(item => item.Name);
+        product.HasIndex(item => item.Brand);
+        product.HasIndex(item => item.Category);
+        product.HasIndex(item => item.Viscosity);
     }
 }
