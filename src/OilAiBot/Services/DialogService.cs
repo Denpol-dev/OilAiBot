@@ -12,6 +12,7 @@ namespace OilAiBot.Services;
 
 public sealed class DialogService(
     ICarInfoParser carInfoParser,
+    IVinDecoderService vinDecoderService,
     IVehicleDraftService vehicleDraftService,
     IProductImportService productImportService,
     IOilSelectionService oilSelectionService,
@@ -114,6 +115,15 @@ public sealed class DialogService(
                 currentDraft,
                 userText,
                 selectionRequested: true,
+                cancellationToken);
+        }
+
+        if (TryFindVinCandidate(normalizedText) is { } vinCandidate)
+        {
+            return await HandleVinMessageAsync(
+                telegramUserId,
+                currentDraft,
+                vinCandidate,
                 cancellationToken);
         }
 
@@ -384,6 +394,121 @@ public sealed class DialogService(
             cancellationToken);
     }
 
+    private async Task<string> HandleVinMessageAsync(
+        long telegramUserId,
+        VehicleDraft currentDraft,
+        VinMessageCandidate vinCandidate,
+        CancellationToken cancellationToken)
+    {
+        if (!VinDecoderService.TryValidateVin(vinCandidate.Vin, out var validationError))
+        {
+            logger.LogInformation(
+                "Invalid VIN message ignored before provider call. User={TelegramUserId}, VinMasked={VinMasked}, Error={Error}",
+                telegramUserId,
+                vinCandidate.VinMasked,
+                validationError);
+
+            return await WriteReplyAsync(
+                CreateReplyContext(
+                    AssistantReplyIntent.VinDecodeFailed,
+                    userText: null,
+                    draft: currentDraft,
+                    errorMessage: validationError,
+                    vinMasked: vinCandidate.VinMasked),
+                cancellationToken);
+        }
+
+        logger.LogInformation(
+            "Clearing existing vehicle draft and oil selection session because a new valid VIN was received. User={TelegramUserId}, VinMasked={VinMasked}, HadDraftData={HadDraftData}, ModelYearFromMessage={ModelYearFromMessage}",
+            telegramUserId,
+            vinCandidate.VinMasked,
+            HasAnyData(currentDraft),
+            vinCandidate.ModelYear);
+
+        await vehicleDraftService.ClearAsync(telegramUserId, cancellationToken);
+        await oilSelectionSessionService.ClearAsync(telegramUserId, cancellationToken);
+
+        currentDraft = await vehicleDraftService.GetOrCreateAsync(telegramUserId, cancellationToken);
+
+        var decodeResult = await vinDecoderService.DecodeAsync(
+            vinCandidate.Vin,
+            vinCandidate.ModelYear,
+            cancellationToken);
+        var vinMasked = decodeResult.VinMasked ?? vinCandidate.VinMasked;
+
+        if (!decodeResult.IsSuccess)
+        {
+            logger.LogInformation(
+                "VIN decode failed for user {TelegramUserId}. VinMasked={VinMasked}, Error={Error}",
+                telegramUserId,
+                vinMasked,
+                decodeResult.ErrorMessage);
+
+            return await WriteReplyAsync(
+                CreateReplyContext(
+                    AssistantReplyIntent.VinDecodeFailed,
+                    userText: null,
+                    draft: currentDraft,
+                    errorMessage: decodeResult.ErrorMessage,
+                    vinMasked: vinMasked),
+                cancellationToken);
+        }
+
+        logger.LogInformation(
+            "VIN decoded vehicle for new draft. User={TelegramUserId}, VinMasked={VinMasked}, Brand={Brand}, Model={Model}, Year={Year}, HasEngine={HasEngine}, FuelType={FuelType}, VehicleType={VehicleType}, BodyClass={BodyClass}",
+            telegramUserId,
+            vinMasked,
+            decodeResult.Brand,
+            decodeResult.Model,
+            decodeResult.Year,
+            decodeResult.Engine is not null,
+            decodeResult.FuelType,
+            decodeResult.VehicleType,
+            decodeResult.BodyClass);
+
+        var parseResult = new CarInfoParseResult
+        {
+            IsSuccess = true,
+            Brand = decodeResult.Brand,
+            Model = decodeResult.Model,
+            Year = decodeResult.Year,
+            Engine = decodeResult.Engine
+        };
+
+        if (HasAnyParsedData(parseResult))
+        {
+            currentDraft = await vehicleDraftService.UpdateFromParseResultAsync(
+                telegramUserId,
+                parseResult,
+                cancellationToken);
+        }
+
+        logger.LogInformation(
+            "New vehicle draft after VIN apply. User={TelegramUserId}, VinMasked={VinMasked}, DraftId={DraftId}, Brand={Brand}, Model={Model}, Year={Year}, Engine={Engine}, EngineUnknown={EngineUnknown}, MileageKnown={MileageKnown}, UsageKnown={UsageKnown}, LastQuestion={LastQuestion}",
+            telegramUserId,
+            vinMasked,
+            currentDraft.Id,
+            currentDraft.Brand,
+            currentDraft.Model,
+            currentDraft.Year,
+            currentDraft.Engine,
+            currentDraft.EngineUnknown,
+            currentDraft.MileageKm is not null,
+            currentDraft.Usage is not null,
+            currentDraft.LastQuestion);
+
+        return await WriteReplyAsync(
+            CreateReplyContext(
+                AssistantReplyIntent.VinDecoded,
+                userText: null,
+                draft: currentDraft,
+                vinMasked: vinMasked,
+                fuelType: decodeResult.FuelType,
+                vehicleType: decodeResult.VehicleType,
+                bodyClass: decodeResult.BodyClass),
+            cancellationToken);
+    }
+
     private async Task<string?> TryWriteOilSelectionFollowUpAsync(
         long telegramUserId,
         VehicleDraft draft,
@@ -462,7 +587,11 @@ public sealed class DialogService(
         List<OilProductCandidate>? oilProducts = null,
         string? recommendationNote = null,
         string? vehicleSummary = null,
-        string? followUpQuestion = null)
+        string? followUpQuestion = null,
+        string? vinMasked = null,
+        string? fuelType = null,
+        string? vehicleType = null,
+        string? bodyClass = null)
     {
         return new AssistantReplyContext
         {
@@ -478,6 +607,10 @@ public sealed class DialogService(
             MileageKm = draft?.MileageKm,
             Usage = draft?.Usage,
             LastQuestion = draft?.LastQuestion,
+            VinMasked = vinMasked,
+            FuelType = fuelType,
+            VehicleType = vehicleType,
+            BodyClass = bodyClass,
             ErrorMessage = errorMessage,
             OilProducts = oilProducts,
             RecommendationNote = recommendationNote
@@ -553,6 +686,98 @@ public sealed class DialogService(
         return draft.Brand is not null
             && draft.Model is not null
             && draft.Year is not null;
+    }
+
+    private static VinMessageCandidate? TryFindVinCandidate(string userText)
+    {
+        if (string.IsNullOrWhiteSpace(userText))
+        {
+            return null;
+        }
+
+        var mentionsVin = Regex.IsMatch(userText, @"(?<![a-zа-я])(?:vin|вин)(?![a-zа-я])", RegexOptions.IgnoreCase);
+        var textWithoutVinLabel = Regex.Replace(
+            userText,
+            @"(?<![a-zа-я])(?:vin|вин)(?![a-zа-я])[:\s-]*",
+            " ",
+            RegexOptions.IgnoreCase);
+
+        var candidates = new List<string>();
+        foreach (Match match in Regex.Matches(
+                     textWithoutVinLabel.ToUpperInvariant(),
+                     @"(?<![A-Z0-9])(?<candidate>[A-Z0-9][A-Z0-9-]{16,})(?![A-Z0-9])",
+                     RegexOptions.CultureInvariant))
+        {
+            candidates.Add(match.Groups["candidate"].Value);
+        }
+
+        var compactText = VinDecoderService.NormalizeVin(textWithoutVinLabel);
+        if (mentionsVin && compactText.Length > 17)
+        {
+            candidates.AddRange(FindValidVinWindows(compactText));
+        }
+
+        if (compactText.Length == 17 || (mentionsVin && compactText.Length is >= 10 and <= 35))
+        {
+            candidates.Add(compactText);
+        }
+
+        foreach (var normalizedCandidate in candidates
+                     .Select(VinDecoderService.NormalizeVin)
+                     .Where(candidate => candidate.Length == 17 || mentionsVin)
+                     .Distinct(StringComparer.Ordinal))
+        {
+            return new VinMessageCandidate(
+                normalizedCandidate,
+                VinDecoderService.MaskVin(normalizedCandidate),
+                TryParseExplicitModelYearFromVinMessage(userText, normalizedCandidate));
+        }
+
+        return null;
+    }
+
+    private static int? TryParseExplicitModelYearFromVinMessage(string userText, string normalizedVin)
+    {
+        var messageWithoutVinLabel = Regex.Replace(
+            userText,
+            @"(?<![a-zа-я])(?:vin|вин)(?![a-zа-я])",
+            " ",
+            RegexOptions.IgnoreCase);
+
+        var compactMessage = VinDecoderService.NormalizeVin(messageWithoutVinLabel);
+        var compactMessageWithoutVin = compactMessage.Replace(normalizedVin, string.Empty, StringComparison.OrdinalIgnoreCase);
+
+        return TryParseModelYearFromCompactText(compactMessageWithoutVin);
+    }
+
+    private static int? TryParseModelYearFromCompactText(string compactText)
+    {
+        var match = Regex.Match(
+            compactText,
+            @"(?<!\d)(?<year>(?:19[8-9]\d|20[0-3]\d))(?!\d)",
+            RegexOptions.CultureInvariant);
+
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        return int.TryParse(match.Groups["year"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var modelYear)
+            ? modelYear
+            : null;
+    }
+
+    private static IEnumerable<string> FindValidVinWindows(string compactText)
+    {
+        return Enumerable.Range(0, compactText.Length - 16)
+            .Select(index => new
+            {
+                Vin = compactText.Substring(index, 17),
+                RemainingText = compactText.Remove(index, 17)
+            })
+            .Where(candidate => VinDecoderService.TryValidateVin(candidate.Vin, out _))
+            .OrderByDescending(candidate => TryParseModelYearFromCompactText(candidate.RemainingText) is not null)
+            .Select(candidate => candidate.Vin);
     }
 
     private static bool IsReadyForFastOilSelection(VehicleDraft draft, bool selectionRequested)
@@ -908,6 +1133,8 @@ public sealed class DialogService(
     {
         return Regex.Replace(userText.Trim().ToLowerInvariant(), @"\s+", " ");
     }
+
+    private sealed record VinMessageCandidate(string Vin, string VinMasked, int? ModelYear);
 
     private sealed record LocalDraftUpdate(VehicleDraft Draft, bool MarkedEngineUnknown);
 

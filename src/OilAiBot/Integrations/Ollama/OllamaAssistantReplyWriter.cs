@@ -64,6 +64,11 @@ public sealed class OllamaAssistantReplyWriter(
         "Если context.intent = AskEngine, спрашивай объём и тип двигателя, а не номер двигателя. " +
         "Если context.intent = UnknownEngineHelp, не задавай повторный вопрос \"укажите двигатель\". " +
         "Если context.intent = UnknownEngineHelp, скажи, что можно продолжить предварительный подбор без двигателя, но не возвращай пользователя снова к вопросу двигателя. " +
+        "Если context.intent = VinDecoded, скажи, что VIN распознан, кратко перечисли только расшифрованные данные из context и задай следующий недостающий вопрос. " +
+        "Для VinDecoded обычно достаточно марки, модели, года и двигателя; не выводи сырые англоязычные VehicleType или BodyClass. " +
+        "Если context.intent = VinDecoded, не обещай точный допуск масла и не подбирай масло напрямую. " +
+        "Если context.intent = VinDecodeFailed, скажи, что VIN не удалось уверенно расшифровать, и предложи проверить VIN или продолжить вручную по марке, модели и году. " +
+        "Если context содержит vinMasked, можно использовать только маску VIN, полный VIN не нужен и его нельзя просить повторить без необходимости. " +
         "Если context.intent = ShowSavedDraft, скажи, что у тебя уже есть сохранённый черновик, перечисли данные и предложи продолжить или отправить /reset. " +
         "Если context.intent = ShowCompleteDraft, это означает только: \"Данные собраны. Напишите 'подбирай', и я покажу варианты из каталога.\" " +
         "Если context.intent = ShowCompleteDraft, не спрашивай бесконечно \"Продолжить предварительный подбор?\". " +
@@ -214,6 +219,12 @@ public sealed class OllamaAssistantReplyWriter(
             AssistantReplyIntent.UnknownEngineHelp =>
                 BuildUnknownEngineFallback(context),
 
+            AssistantReplyIntent.VinDecoded =>
+                BuildVinDecodedFallback(context),
+
+            AssistantReplyIntent.VinDecodeFailed =>
+                "Не получилось уверенно расшифровать VIN. Можно проверить VIN или продолжить вручную: напишите марку, модель и год.",
+
             AssistantReplyIntent.OllamaUnavailable =>
                 "Сейчас не удалось обратиться к локальной ИИ-модели. Проверьте, что Ollama запущена.",
 
@@ -295,6 +306,69 @@ public sealed class OllamaAssistantReplyWriter(
         }
 
         return "Ничего страшного. Сделаю предварительный подбор по машине и пробегу, а точный допуск лучше потом сверить по VIN или руководству.";
+    }
+
+    private static string BuildVinDecodedFallback(AssistantReplyContext context)
+    {
+        var summary = FormatVinDecodedSummary(context);
+        var prefix = string.IsNullOrWhiteSpace(summary)
+            ? "VIN распознал, но расшифровка получилась неполной."
+            : $"VIN распознал. Получилось определить: {summary}.";
+
+        if (context.Brand is null || context.Model is null || context.Year is null)
+        {
+            return $"{prefix} Напишите марку, модель и год вручную, и продолжим подбор.";
+        }
+
+        if (context.Engine is null && !context.EngineUnknown)
+        {
+            return $"{prefix} Подскажите, пожалуйста, объём и тип двигателя, если знаете: например 1.6 бензин. Если не знаете, так и напишите — сделаю предварительный подбор.";
+        }
+
+        if (context.MileageKm is null)
+        {
+            return $"{prefix} Подскажите пробег.";
+        }
+
+        if (context.Usage is null)
+        {
+            return $"{prefix} Подскажите, пожалуйста, как в основном ездите: город, трасса или смешанно?";
+        }
+
+        return $"{prefix} Данные записал. Напишите 'подбирай', и я покажу варианты из каталога.";
+    }
+
+    private static string FormatVinDecodedSummary(AssistantReplyContext context)
+    {
+        var parts = new List<string>();
+        var carName = string.Join(
+            " ",
+            new[] { context.Brand, context.Model }
+                .Where(value => !string.IsNullOrWhiteSpace(value)));
+
+        if (!string.IsNullOrWhiteSpace(carName) && context.Year is not null)
+        {
+            parts.Add($"{carName}, {context.Year} год");
+        }
+        else if (!string.IsNullOrWhiteSpace(carName))
+        {
+            parts.Add(carName);
+        }
+        else if (context.Year is not null)
+        {
+            parts.Add($"{context.Year} год");
+        }
+
+        if (!string.IsNullOrWhiteSpace(context.Engine))
+        {
+            parts.Add($"двигатель {context.Engine}");
+        }
+        else if (!string.IsNullOrWhiteSpace(context.FuelType))
+        {
+            parts.Add($"топливо {context.FuelType}");
+        }
+
+        return string.Join(", ", parts);
     }
 
     private static string FormatProductDetails(OilProductCandidate product)

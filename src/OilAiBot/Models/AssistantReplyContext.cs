@@ -26,6 +26,14 @@ public sealed class AssistantReplyContext
 
     public string? LastQuestion { get; set; }
 
+    public string? VinMasked { get; set; }
+
+    public string? FuelType { get; set; }
+
+    public string? VehicleType { get; set; }
+
+    public string? BodyClass { get; set; }
+
     public int? ProductsImported { get; set; }
 
     public int? ProductsUpdated { get; set; }

@@ -44,6 +44,11 @@ builder.Services.AddHttpClient<IAssistantReplyWriter, OllamaAssistantReplyWriter
 });
 
 builder.Services.AddHttpClient<IProductImportService, ProductImportService>();
+builder.Services.AddHttpClient<IVinDecoderService, VinDecoderService>(httpClient =>
+    {
+        httpClient.BaseAddress = new Uri("https://vpic.nhtsa.dot.gov/");
+    })
+    .RemoveAllLoggers();
 builder.Services.AddScoped<IVehicleDraftService, VehicleDraftService>();
 builder.Services.AddScoped<IOilSelectionService, OilSelectionService>();
 builder.Services.AddScoped<IOilSelectionSessionService, OilSelectionSessionService>();
