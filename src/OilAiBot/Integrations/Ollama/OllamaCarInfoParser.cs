@@ -14,6 +14,14 @@ public sealed class OllamaCarInfoParser(
     ILogger<OllamaCarInfoParser> logger) : ICarInfoParser
 {
     private const string SystemPrompt =
+        "/no_think\n" +
+        "Работай в non-thinking режиме. " +
+        "Не показывай рассуждения. " +
+        "Не используй thinking mode. " +
+        "Не пиши \"Thinking\". " +
+        "Не используй теги <think>. " +
+        "Ответ должен быть только валидным JSON. " +
+        "Не добавляй текст до JSON или после JSON. " +
         "Ты извлекаешь из сообщения клиента данные автомобиля для подбора масла. " +
         "Отвечай только JSON без пояснений. " +
         "Ключи: brand, model, year, engine, mileageKm, usage. " +
@@ -53,7 +61,7 @@ public sealed class OllamaCarInfoParser(
                 Messages =
                 [
                     new OllamaChatMessageDto("system", SystemPrompt),
-                    new OllamaChatMessageDto("user", $"Текст клиента: \"{userText}\". Верни JSON.")
+                    new OllamaChatMessageDto("user", $"/no_think\nТекст клиента: \"{userText}\". Верни JSON.")
                 ],
                 Options = new OllamaChatOptionsDto
                 {
@@ -95,13 +103,32 @@ public sealed class OllamaCarInfoParser(
                 return CreateNoDataResult(rawResponseBody);
             }
 
-            var modelResponse = chatResponse?.Message?.Content ?? rawResponseBody;
-            var json = ExtractJson(modelResponse);
+            var modelResponse = chatResponse?.Message?.Content;
+            var cleanResult = OllamaResponseCleaner.CleanWithResult(modelResponse);
+
+            if (cleanResult.RemovedThinkingText)
+            {
+                logger.LogInformation(
+                    "Removed Ollama thinking text from car info parser response. OriginalLength: {OriginalLength}, CleanedLength: {CleanedLength}",
+                    cleanResult.OriginalLength,
+                    cleanResult.CleanedLength);
+            }
+
+            var cleanedModelResponse = cleanResult.Cleaned;
+
+            if (cleanedModelResponse is null)
+            {
+                return CreateNoDataResult(string.Empty);
+            }
+
+            var json = ExtractJson(cleanedModelResponse);
 
             if (json is null)
             {
-                logger.LogWarning("Ollama response did not contain JSON: {ModelResponse}", modelResponse);
-                return CreateNoDataResult(modelResponse);
+                logger.LogWarning(
+                    "Ollama response did not contain JSON after cleaning. ResponseLength: {ResponseLength}",
+                    cleanedModelResponse.Length);
+                return CreateNoDataResult(cleanedModelResponse);
             }
 
             CarInfoDraft? draft;
@@ -113,13 +140,13 @@ public sealed class OllamaCarInfoParser(
             catch (JsonException exception)
             {
                 logger.LogWarning(exception, "Failed to deserialize JSON returned by Ollama: {Json}", json);
-                return CreateNoDataResult(modelResponse);
+                return CreateNoDataResult(cleanedModelResponse);
             }
 
             if (draft is null)
             {
                 logger.LogWarning("Ollama JSON was empty: {Json}", json);
-                return CreateNoDataResult(modelResponse);
+                return CreateNoDataResult(cleanedModelResponse);
             }
 
             return new CarInfoParseResult
@@ -131,7 +158,7 @@ public sealed class OllamaCarInfoParser(
                 Engine = TrimToNull(draft.Engine),
                 MileageKm = draft.MileageKm,
                 Usage = TrimToNull(draft.Usage),
-                RawModelResponse = modelResponse
+                RawModelResponse = cleanedModelResponse
             };
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)

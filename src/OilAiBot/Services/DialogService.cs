@@ -1,4 +1,8 @@
+using System.Collections.Concurrent;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using OilAiBot.Data;
 using OilAiBot.Entities;
@@ -10,17 +14,21 @@ public sealed class DialogService(
     ICarInfoParser carInfoParser,
     IVehicleDraftService vehicleDraftService,
     IProductImportService productImportService,
+    IOilSelectionService oilSelectionService,
+    IOilSelectionSessionService oilSelectionSessionService,
+    IAssistantReplyWriter assistantReplyWriter,
     OilBotDbContext dbContext,
     ILogger<DialogService> logger) : IDialogService
 {
-    private const string StartMessage =
-        "Привет! Я бот подбора моторного масла. Напишите марку, модель, год и двигатель, если знаете.";
+    private const string FastSelectionDefaultUsage = "смешанно";
+    private static readonly TimeSpan DuplicateMessageWindow = TimeSpan.FromSeconds(10);
+    private static readonly ConcurrentDictionary<long, RecentUserMessage> RecentUserMessages = new();
 
-    private const string OllamaErrorMessage =
-        "Сейчас не смог обратиться к локальной ИИ-модели. Проверьте, что Ollama запущена.";
-
-    private const string UnknownEngineMessage =
-        "Ничего страшного. Двигатель можно посмотреть в СТС, ПТС, электронном ПТС, по VIN или в старом заказ-наряде. Пока могу сделать предварительный подбор по модели и году, но для точной покупки лучше сверить двигатель.";
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        PropertyNameCaseInsensitive = true
+    };
 
     public async Task<string> ProcessUserMessageAsync(
         long telegramUserId,
@@ -32,13 +40,21 @@ public sealed class DialogService(
         if (normalizedText.Equals("/start", StringComparison.OrdinalIgnoreCase))
         {
             var draft = await vehicleDraftService.GetOrCreateAsync(telegramUserId, cancellationToken);
-            return HasAnyData(draft) ? BuildSavedDraftStartMessage(draft) : StartMessage;
+            return await WriteReplyAsync(
+                HasAnyData(draft)
+                    ? CreateReplyContext(AssistantReplyIntent.ShowSavedDraft, userText, draft)
+                    : CreateReplyContext(AssistantReplyIntent.StartNewDialog, userText),
+                cancellationToken);
         }
 
         if (normalizedText.Equals("/reset", StringComparison.OrdinalIgnoreCase))
         {
+            RecentUserMessages.TryRemove(telegramUserId, out _);
             await vehicleDraftService.ClearAsync(telegramUserId, cancellationToken);
-            return "Хорошо, начнём заново. Напишите марку, модель и год автомобиля.";
+            await oilSelectionSessionService.ClearAsync(telegramUserId, cancellationToken);
+            return await WriteReplyAsync(
+                CreateReplyContext(AssistantReplyIntent.ResetDialog, userText),
+                cancellationToken);
         }
 
         if (normalizedText.Equals("/import-products", StringComparison.OrdinalIgnoreCase))
@@ -46,197 +62,460 @@ public sealed class DialogService(
             try
             {
                 var importResult = await productImportService.ImportFromSiteScriptAsync(cancellationToken);
-                return $"Импорт завершён. Добавлено: {importResult.Imported}, обновлено: {importResult.Updated}, пропущено: {importResult.Skipped}.";
+                return await WriteReplyAsync(
+                    new AssistantReplyContext
+                    {
+                        Intent = AssistantReplyIntent.ProductsImportSuccess,
+                        UserText = userText,
+                        ProductsImported = importResult.Imported,
+                        ProductsUpdated = importResult.Updated,
+                        ProductsSkipped = importResult.Skipped
+                    },
+                    cancellationToken);
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 logger.LogError(exception, "Product import failed");
-                return $"Не удалось импортировать товары: {exception.Message}";
+                return await WriteReplyAsync(
+                    new AssistantReplyContext
+                    {
+                        Intent = AssistantReplyIntent.ProductsImportFailed,
+                        UserText = userText,
+                        ErrorMessage = exception.Message
+                    },
+                    cancellationToken);
             }
         }
 
         if (normalizedText.Equals("/products-count", StringComparison.OrdinalIgnoreCase))
         {
             var count = await dbContext.Products.CountAsync(cancellationToken);
-            return $"В каталоге сейчас {count} товаров.";
+            return await WriteReplyAsync(
+                new AssistantReplyContext
+                {
+                    Intent = AssistantReplyIntent.ProductsCount,
+                    UserText = userText,
+                    ProductsCount = count
+                },
+                cancellationToken);
         }
 
         var currentDraft = await vehicleDraftService.GetOrCreateAsync(telegramUserId, cancellationToken);
+
+        if (normalizedText.Equals("/debug-draft", StringComparison.OrdinalIgnoreCase))
+        {
+            return BuildDebugDraft(currentDraft);
+        }
+
+        if (normalizedText.Equals("/select-oil", StringComparison.OrdinalIgnoreCase))
+        {
+            return await HandleFastOilSelectionRequestAsync(
+                telegramUserId,
+                currentDraft,
+                userText,
+                selectionRequested: true,
+                cancellationToken);
+        }
+
+        var selectionRequested = WantsOilSelection(normalizedText);
+        var lastQuestionBeforeLocalUpdate = currentDraft.LastQuestion;
+
+        if (!selectionRequested
+            && IsRecentDuplicateUserMessage(telegramUserId, normalizedText, DateTimeOffset.UtcNow))
+        {
+            logger.LogInformation(
+                "Duplicate Telegram text ignored for user {TelegramUserId} within {DuplicateWindowSeconds} seconds",
+                telegramUserId,
+                DuplicateMessageWindow.TotalSeconds);
+
+            return await WriteDraftReplyAsync(currentDraft, userText, cancellationToken);
+        }
+
         var looksLikeNewCarDescription = LooksLikeNewCarDescription(normalizedText);
 
         if (IsComplete(currentDraft) && looksLikeNewCarDescription)
         {
             await vehicleDraftService.ClearAsync(telegramUserId, cancellationToken);
+            await oilSelectionSessionService.ClearAsync(telegramUserId, cancellationToken);
             currentDraft = await vehicleDraftService.GetOrCreateAsync(telegramUserId, cancellationToken);
         }
 
-        if (!looksLikeNewCarDescription)
+        if (!looksLikeNewCarDescription
+            && !selectionRequested
+            && LooksLikeOilSelectionFollowUp(normalizedText))
         {
-            var clarificationResponse = await TryProcessClarificationAnswerAsync(
+            var followUpReply = await TryWriteOilSelectionFollowUpAsync(
                 telegramUserId,
                 currentDraft,
-                normalizedText,
+                userText,
                 cancellationToken);
 
-            if (clarificationResponse is not null)
+            if (followUpReply is not null)
             {
-                return clarificationResponse;
+                return followUpReply;
             }
         }
 
-        var parseResult = await carInfoParser.ParseAsync(userText, cancellationToken);
+        var localUpdateApplied = false;
+        var markedEngineUnknown = false;
 
-        if (!parseResult.IsSuccess)
-        {
-            logger.LogWarning(
-                "Car info parser failed for user {TelegramUserId}: {ErrorMessage}",
-                telegramUserId,
-                parseResult.ErrorMessage);
-
-            return OllamaErrorMessage;
-        }
-
-        var hasAnyParsedData = HasAnyParsedData(parseResult);
-        var updatedDraft = await vehicleDraftService.UpdateFromParseResultAsync(
+        var localUpdate = await TryApplyLocalUserDataAsync(
             telegramUserId,
-            parseResult,
+            currentDraft,
+            normalizedText,
             cancellationToken);
 
-        return hasAnyParsedData
-            ? BuildNextResponse(updatedDraft)
-            : BuildContinuationResponse(updatedDraft);
+        if (localUpdate is not null)
+        {
+            currentDraft = localUpdate.Draft;
+            localUpdateApplied = true;
+            markedEngineUnknown = localUpdate.MarkedEngineUnknown;
+        }
+
+        if (ShouldParseWithCarInfoParser(
+                normalizedText,
+                currentDraft,
+                localUpdateApplied,
+                lastQuestionBeforeLocalUpdate,
+                selectionRequested,
+                looksLikeNewCarDescription))
+        {
+            var parseResult = await carInfoParser.ParseAsync(userText, cancellationToken);
+
+            if (!parseResult.IsSuccess)
+            {
+                logger.LogWarning(
+                    "Car info parser failed for user {TelegramUserId}: {ErrorMessage}",
+                    telegramUserId,
+                    parseResult.ErrorMessage);
+
+                return await WriteReplyAsync(
+                    CreateReplyContext(
+                        AssistantReplyIntent.OllamaUnavailable,
+                        userText,
+                        currentDraft,
+                        parseResult.ErrorMessage),
+                    cancellationToken);
+            }
+
+            currentDraft = await vehicleDraftService.UpdateFromParseResultAsync(
+                telegramUserId,
+                parseResult,
+                cancellationToken);
+
+            if (!HasAnyParsedData(parseResult))
+            {
+                logger.LogInformation(
+                    "No new vehicle data parsed for user {TelegramUserId}; continuing current draft",
+                    telegramUserId);
+            }
+        }
+
+        if (selectionRequested)
+        {
+            return await HandleFastOilSelectionRequestAsync(
+                telegramUserId,
+                currentDraft,
+                userText,
+                selectionRequested: true,
+                cancellationToken);
+        }
+
+        if (markedEngineUnknown)
+        {
+            return await WriteDraftReplyAsync(currentDraft, userText, cancellationToken);
+        }
+
+        return await WriteDraftReplyAsync(currentDraft, userText, cancellationToken);
     }
 
-    private static string BuildSavedDraftStartMessage(VehicleDraft draft)
-    {
-        return
-            "Привет! У меня уже есть сохранённый черновик по вашему автомобилю:\n" +
-            $"{FormatNullable(draft.Brand)} {FormatNullable(draft.Model)}, {FormatNullable(draft.Year)} год, двигатель: {FormatNullable(draft.Engine)}, пробег: {FormatMileageForDraft(draft.MileageKm)}, режим: {FormatNullable(draft.Usage)}.\n\n" +
-            "Можем продолжить с него. Если хотите начать заново, отправьте /reset.";
-    }
-
-    private async Task<string?> TryProcessClarificationAnswerAsync(
+    private async Task<LocalDraftUpdate?> TryApplyLocalUserDataAsync(
         long telegramUserId,
         VehicleDraft draft,
         string normalizedText,
         CancellationToken cancellationToken)
     {
-        if (draft.LastQuestion == DraftQuestionNames.Usage
+        var currentDraft = draft;
+        var markedEngineUnknown = false;
+        var parseResult = new CarInfoParseResult
+        {
+            IsSuccess = true
+        };
+
+        if (currentDraft.Engine is null
+            && !currentDraft.EngineUnknown
+            && IsUnknownEngineAnswer(normalizedText))
+        {
+            currentDraft = await vehicleDraftService.MarkEngineUnknownAsync(
+                telegramUserId,
+                cancellationToken);
+            markedEngineUnknown = true;
+        }
+
+        if (currentDraft.Usage is null
+            && (currentDraft.LastQuestion == DraftQuestionNames.Usage
+                || LooksLikeUsageText(normalizedText))
             && TryParseUsage(normalizedText, out var usage))
         {
-            var updatedDraft = await vehicleDraftService.UpdateFromParseResultAsync(
-                telegramUserId,
-                new CarInfoParseResult
-                {
-                    IsSuccess = true,
-                    Usage = usage
-                },
-                cancellationToken);
-
-            return BuildNextResponse(updatedDraft);
+            parseResult.Usage = usage;
         }
 
-        if (draft.LastQuestion == DraftQuestionNames.Mileage
+        if (currentDraft.MileageKm is null
+            && (currentDraft.LastQuestion == DraftQuestionNames.Mileage
+                || LooksLikeMileageText(normalizedText))
             && TryParseMileage(normalizedText, out var mileageKm))
         {
-            var updatedDraft = await vehicleDraftService.UpdateFromParseResultAsync(
+            parseResult.MileageKm = mileageKm;
+        }
+
+        if ((currentDraft.Engine is null || currentDraft.EngineUnknown)
+            && (currentDraft.LastQuestion == DraftQuestionNames.Engine
+                || HasBrandModelYear(currentDraft)
+                || LooksLikeEngineText(normalizedText))
+            && TryParseEngine(normalizedText, out var engine))
+        {
+            parseResult.Engine = engine;
+        }
+
+        if (!HasAnyParsedData(parseResult))
+        {
+            return markedEngineUnknown
+                ? new LocalDraftUpdate(currentDraft, MarkedEngineUnknown: true)
+                : null;
+        }
+
+        currentDraft = await vehicleDraftService.UpdateFromParseResultAsync(
+            telegramUserId,
+            parseResult,
+            cancellationToken);
+
+        return new LocalDraftUpdate(currentDraft, markedEngineUnknown);
+    }
+
+    private Task<string> WriteDraftReplyAsync(
+        VehicleDraft draft,
+        string userText,
+        CancellationToken cancellationToken)
+    {
+        return WriteReplyAsync(
+            CreateReplyContext(GetIntentForDraft(draft), userText, draft),
+            cancellationToken);
+    }
+
+    private async Task<string> WriteOilSelectionReplyAsync(
+        long telegramUserId,
+        VehicleDraft draft,
+        string userText,
+        CancellationToken cancellationToken)
+    {
+        var selectionResult = await oilSelectionService.SelectEngineOilAsync(draft, cancellationToken);
+        await oilSelectionSessionService.SaveAsync(
+            telegramUserId,
+            draft,
+            selectionResult,
+            cancellationToken);
+
+        return await WriteReplyAsync(
+            CreateReplyContext(
+                AssistantReplyIntent.ShowOilSelection,
+                userText,
+                draft,
+                oilProducts: selectionResult.Products,
+                recommendationNote: selectionResult.RecommendationNote),
+            cancellationToken);
+    }
+
+    private async Task<string> HandleFastOilSelectionRequestAsync(
+        long telegramUserId,
+        VehicleDraft currentDraft,
+        string userText,
+        bool selectionRequested,
+        CancellationToken cancellationToken)
+    {
+        if (currentDraft.Brand is null || currentDraft.Model is null || currentDraft.Year is null)
+        {
+            return await WriteReplyAsync(
+                CreateReplyContext(AssistantReplyIntent.AskBrandModelYear, userText, currentDraft),
+                cancellationToken);
+        }
+
+        if (currentDraft.Engine is null && !currentDraft.EngineUnknown)
+        {
+            if (!selectionRequested)
+            {
+                return await WriteReplyAsync(
+                    CreateReplyContext(AssistantReplyIntent.AskEngine, userText, currentDraft),
+                    cancellationToken);
+            }
+
+            currentDraft = await vehicleDraftService.MarkEngineUnknownAsync(
+                telegramUserId,
+                cancellationToken);
+        }
+
+        if (currentDraft.MileageKm is null && !selectionRequested)
+        {
+            return await WriteReplyAsync(
+                CreateReplyContext(AssistantReplyIntent.AskMileage, userText, currentDraft),
+                cancellationToken);
+        }
+
+        if (currentDraft.Usage is null && selectionRequested)
+        {
+            currentDraft = await vehicleDraftService.UpdateFromParseResultAsync(
                 telegramUserId,
                 new CarInfoParseResult
                 {
                     IsSuccess = true,
-                    MileageKm = mileageKm
+                    Usage = FastSelectionDefaultUsage
                 },
                 cancellationToken);
-
-            return BuildNextResponse(updatedDraft);
         }
 
-        if (draft.LastQuestion == DraftQuestionNames.Engine)
+        if (!IsReadyForFastOilSelection(currentDraft, selectionRequested))
         {
-            if (IsUnknownEngineAnswer(normalizedText))
-            {
-                await vehicleDraftService.UpdateFromParseResultAsync(
-                    telegramUserId,
-                    new CarInfoParseResult { IsSuccess = true },
-                    cancellationToken);
-
-                return UnknownEngineMessage;
-            }
-
-            if (TryParseEngine(normalizedText, out var engine))
-            {
-                var updatedDraft = await vehicleDraftService.UpdateFromParseResultAsync(
-                    telegramUserId,
-                    new CarInfoParseResult
-                    {
-                        IsSuccess = true,
-                        Engine = engine
-                    },
-                    cancellationToken);
-
-                return BuildNextResponse(updatedDraft);
-            }
+            return await WriteDraftReplyAsync(currentDraft, userText, cancellationToken);
         }
 
-        return null;
+        return await WriteOilSelectionReplyAsync(
+            telegramUserId,
+            currentDraft,
+            userText,
+            cancellationToken);
     }
 
-    private static string BuildNextResponse(VehicleDraft draft)
+    private async Task<string?> TryWriteOilSelectionFollowUpAsync(
+        long telegramUserId,
+        VehicleDraft draft,
+        string userText,
+        CancellationToken cancellationToken)
+    {
+        var session = await oilSelectionSessionService.GetAsync(telegramUserId, cancellationToken);
+
+        if (session is null)
+        {
+            return null;
+        }
+
+        List<OilProductCandidate> products;
+
+        try
+        {
+            products = JsonSerializer.Deserialize<List<OilProductCandidate>>(
+                    session.ProductsJson,
+                    JsonOptions)
+                ?? [];
+        }
+        catch (JsonException exception)
+        {
+            logger.LogWarning(
+                exception,
+                "Failed to deserialize oil selection session for user {TelegramUserId}",
+                telegramUserId);
+            products = [];
+        }
+
+        return await WriteReplyAsync(
+            CreateReplyContext(
+                AssistantReplyIntent.DiscussOilSelection,
+                userText,
+                draft,
+                oilProducts: products,
+                recommendationNote: session.RecommendationNote,
+                vehicleSummary: session.VehicleSummary,
+                followUpQuestion: userText),
+            cancellationToken);
+    }
+
+    private Task<string> WriteReplyAsync(
+        AssistantReplyContext context,
+        CancellationToken cancellationToken)
+    {
+        return assistantReplyWriter.WriteAsync(context, cancellationToken);
+    }
+
+    private static string GetIntentForDraft(VehicleDraft draft)
     {
         if (draft.Brand is null || draft.Model is null || draft.Year is null)
         {
-            return "Пока не хватает данных по автомобилю. Напишите, пожалуйста, марку, модель и год выпуска.";
+            return AssistantReplyIntent.AskBrandModelYear;
         }
 
-        if (draft.Engine is null)
+        if (draft.Engine is null && !draft.EngineUnknown)
         {
-            return $"Понял: {draft.Brand} {draft.Model}, {draft.Year} год. Подскажите двигатель, если знаете.";
+            return AssistantReplyIntent.AskEngine;
         }
 
         if (draft.MileageKm is null)
         {
-            return $"Записал двигатель {draft.Engine}. Подскажите примерный пробег.";
+            return AssistantReplyIntent.AskMileage;
         }
 
-        if (draft.Usage is null)
-        {
-            return $"Записал пробег {draft.MileageKm} км. Ездите в основном город, трасса или смешанно?";
-        }
-
-        return $"Данные собраны: {draft.Brand} {draft.Model}, {draft.Year} год, двигатель {draft.Engine}, пробег {draft.MileageKm} км, режим: {draft.Usage}. Следующим шагом я смогу подобрать масло из каталога.";
+        return AssistantReplyIntent.ShowCompleteDraft;
     }
 
-    private static string BuildContinuationResponse(VehicleDraft draft)
+    private static AssistantReplyContext CreateReplyContext(
+        string intent,
+        string? userText,
+        VehicleDraft? draft = null,
+        string? errorMessage = null,
+        List<OilProductCandidate>? oilProducts = null,
+        string? recommendationNote = null,
+        string? vehicleSummary = null,
+        string? followUpQuestion = null)
     {
-        if (draft.Brand is null || draft.Model is null || draft.Year is null)
+        return new AssistantReplyContext
         {
-            return "Пока не хватает данных по автомобилю. Напишите, пожалуйста, марку, модель и год выпуска.";
-        }
-
-        if (draft.Engine is null)
-        {
-            return $"Понял: {draft.Brand} {draft.Model}, {draft.Year} год. Подскажите двигатель, если знаете.";
-        }
-
-        if (draft.MileageKm is null)
-        {
-            return "Подскажите примерный пробег.";
-        }
-
-        if (draft.Usage is null)
-        {
-            return "Ездите в основном город, трасса или смешанно?";
-        }
-
-        return $"Данные уже собраны: {draft.Brand} {draft.Model}, {draft.Year} год, двигатель {draft.Engine}, пробег {draft.MileageKm} км, режим: {draft.Usage}. Следующим шагом я смогу подобрать масло из каталога.";
+            Intent = intent,
+            UserText = userText,
+            FollowUpQuestion = followUpQuestion,
+            VehicleSummary = vehicleSummary,
+            Brand = draft?.Brand,
+            Model = draft?.Model,
+            Year = draft?.Year,
+            Engine = draft?.Engine,
+            EngineUnknown = draft?.EngineUnknown ?? false,
+            MileageKm = draft?.MileageKm,
+            Usage = draft?.Usage,
+            LastQuestion = draft?.LastQuestion,
+            ErrorMessage = errorMessage,
+            OilProducts = oilProducts,
+            RecommendationNote = recommendationNote
+        };
     }
 
     private static bool IsUnknownEngineAnswer(string userText)
     {
-        return userText.Equals("не знаю", StringComparison.OrdinalIgnoreCase)
-            || userText.Equals("хз", StringComparison.OrdinalIgnoreCase)
-            || userText.Equals("не понимаю", StringComparison.OrdinalIgnoreCase)
-            || userText.Equals("не знаю двигатель", StringComparison.OrdinalIgnoreCase);
+        var normalizedText = userText.Trim().ToLowerInvariant();
+        string[] exactUnknownAnswers =
+        [
+            "не знаю",
+            "не понимаю",
+            "хз",
+            "не уверен",
+            "не помню",
+            "не знаю такого"
+        ];
+        string[] unknownEnginePhrases =
+        [
+            "не знаю двигатель",
+            "не знаю номер двигателя",
+            "номер двигателя не знаю",
+            "не знаю какой двигатель",
+            "я не знаю двигатель",
+            "я не знаю какой двигатель",
+            "не знаю какой у меня двигатель",
+            "не знаю двигатель какой",
+            "двигатель не знаю",
+            "не знаю движок",
+            "не знаю какой движок",
+            "давай общие рекомендации",
+            "общие рекомендации",
+            "сделай общие рекомендации"
+        ];
+
+        return exactUnknownAnswers.Contains(normalizedText, StringComparer.Ordinal)
+            || unknownEnginePhrases.Any(phrase => normalizedText.Contains(phrase, StringComparison.Ordinal));
     }
 
     private static bool HasAnyData(VehicleDraft draft)
@@ -245,6 +524,7 @@ public sealed class DialogService(
             || draft.Model is not null
             || draft.Year is not null
             || draft.Engine is not null
+            || draft.EngineUnknown
             || draft.MileageKm is not null
             || draft.Usage is not null;
     }
@@ -264,9 +544,21 @@ public sealed class DialogService(
         return draft.Brand is not null
             && draft.Model is not null
             && draft.Year is not null
-            && draft.Engine is not null
-            && draft.MileageKm is not null
-            && draft.Usage is not null;
+            && (draft.Engine is not null || draft.EngineUnknown)
+            && draft.MileageKm is not null;
+    }
+
+    private static bool HasBrandModelYear(VehicleDraft draft)
+    {
+        return draft.Brand is not null
+            && draft.Model is not null
+            && draft.Year is not null;
+    }
+
+    private static bool IsReadyForFastOilSelection(VehicleDraft draft, bool selectionRequested)
+    {
+        return HasBrandModelYear(draft)
+            && (draft.Engine is not null || draft.EngineUnknown || selectionRequested);
     }
 
     private static bool LooksLikeNewCarDescription(string userText)
@@ -281,6 +573,99 @@ public sealed class DialogService(
             || Regex.IsMatch(normalizedText, @"(?<!\d)(?:[0-2]\d|[89]\d)\s*год(?:а)?(?![а-яa-z])", RegexOptions.IgnoreCase)
             || Regex.IsMatch(normalizedText, @"(?<!\d)20\d{2}(?!\d)", RegexOptions.IgnoreCase)
             || ContainsKnownCarWord(normalizedText);
+    }
+
+    private static bool WantsOilSelection(string userText)
+    {
+        var normalizedText = userText.Trim().ToLowerInvariant();
+        string[] oilSelectionPhrases =
+        [
+            "подбирай",
+            "подбери",
+            "подобрать",
+            "подбор",
+            "сделай подбор",
+            "давай подбирай",
+            "предварительный подбор",
+            "сделай предварительный подбор",
+            "общие рекомендации",
+            "давай общие рекомендации",
+            "покажи варианты",
+            "варианты",
+            "покажи масло",
+            "масло",
+            "какое масло",
+            "что залить",
+            "давай",
+            "продолжай",
+            "продолжаем",
+            "продолжим",
+            "хочу продолжить",
+            "советуй",
+            "посоветуй"
+        ];
+
+        return oilSelectionPhrases.Any(phrase => normalizedText.Contains(phrase, StringComparison.Ordinal))
+            || normalizedText.Contains("подбир", StringComparison.Ordinal)
+            || normalizedText.Contains("подбер", StringComparison.Ordinal)
+            || normalizedText.Contains("подберём", StringComparison.Ordinal)
+            || normalizedText.Contains("продолж", StringComparison.Ordinal);
+    }
+
+    private static bool ShouldParseWithCarInfoParser(
+        string normalizedText,
+        VehicleDraft draft,
+        bool localUpdateApplied,
+        string? lastQuestionBeforeLocalUpdate,
+        bool selectionRequested,
+        bool looksLikeNewCarDescription)
+    {
+        if (lastQuestionBeforeLocalUpdate == DraftQuestionNames.Engine)
+        {
+            return false;
+        }
+
+        if (selectionRequested
+            && !looksLikeNewCarDescription
+            && !LooksLikeEngineText(normalizedText)
+            && !LooksLikeMileageText(normalizedText)
+            && !LooksLikeUsageText(normalizedText)
+            && !IsUnknownEngineAnswer(normalizedText))
+        {
+            return false;
+        }
+
+        if (localUpdateApplied && !looksLikeNewCarDescription)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool LooksLikeOilSelectionFollowUp(string userText)
+    {
+        var normalizedText = userText.Trim().ToLowerInvariant();
+
+        return normalizedText.Contains("что посоветуешь", StringComparison.Ordinal)
+            || normalizedText.Contains("посоветуй", StringComparison.Ordinal)
+            || normalizedText.Contains("что лучше", StringComparison.Ordinal)
+            || normalizedText.Contains("какой лучше", StringComparison.Ordinal)
+            || normalizedText.Contains("какое лучше", StringComparison.Ordinal)
+            || normalizedText.Contains("какой взять", StringComparison.Ordinal)
+            || normalizedText.Contains("какое взять", StringComparison.Ordinal)
+            || normalizedText.Contains("что выбрать", StringComparison.Ordinal)
+            || normalizedText.Contains("какое выбрать", StringComparison.Ordinal)
+            || normalizedText.Contains("мне 5w", StringComparison.Ordinal)
+            || normalizedText.Contains("хочу 5w", StringComparison.Ordinal)
+            || normalizedText.Contains("залить", StringComparison.Ordinal)
+            || normalizedText.Contains("из этого", StringComparison.Ordinal)
+            || normalizedText.Contains("из этих", StringComparison.Ordinal)
+            || normalizedText.Contains("вариант", StringComparison.Ordinal)
+            || normalizedText.Contains("варианты", StringComparison.Ordinal)
+            || normalizedText.Contains("лучшее", StringComparison.Ordinal)
+            || normalizedText.Contains("оптимальное", StringComparison.Ordinal)
+            || Regex.IsMatch(normalizedText, @"(?<!\w)5w[\s-]?(?:30|40)(?!\w)", RegexOptions.IgnoreCase);
     }
 
     private static bool ContainsKnownCarWord(string normalizedText)
@@ -310,6 +695,55 @@ public sealed class DialogService(
     private static string FormatMileageForDraft(int? mileageKm)
     {
         return mileageKm.HasValue ? $"{mileageKm.Value} км" : "не указано";
+    }
+
+    private static string BuildDebugDraft(VehicleDraft draft)
+    {
+        return "VehicleDraft\n" +
+            $"Brand: {FormatNullable(draft.Brand)}\n" +
+            $"Model: {FormatNullable(draft.Model)}\n" +
+            $"Year: {FormatNullable(draft.Year)}\n" +
+            $"Engine: {FormatNullable(draft.Engine)}\n" +
+            $"EngineUnknown: {draft.EngineUnknown}\n" +
+            $"MileageKm: {FormatNullable(draft.MileageKm)}\n" +
+            $"Usage: {FormatNullable(draft.Usage)}\n" +
+            $"LastQuestion: {FormatNullable(draft.LastQuestion)}";
+    }
+
+    private static bool LooksLikeUsageText(string userText)
+    {
+        var normalizedText = userText.Trim().ToLowerInvariant();
+
+        return normalizedText.Contains("город", StringComparison.Ordinal)
+            || normalizedText.Contains("трасс", StringComparison.Ordinal)
+            || normalizedText.Contains("смешан", StringComparison.Ordinal);
+    }
+
+    private static bool LooksLikeMileageText(string userText)
+    {
+        var normalizedText = userText.Trim().ToLowerInvariant();
+
+        return normalizedText.Contains("пробег", StringComparison.Ordinal)
+            || normalizedText.Contains("км", StringComparison.Ordinal)
+            || normalizedText.Contains("тыс", StringComparison.Ordinal)
+            || Regex.IsMatch(normalizedText, @"(?<![а-яa-z])\d+\s*[кk](?![а-яa-z])", RegexOptions.IgnoreCase);
+    }
+
+    private static bool LooksLikeEngineText(string userText)
+    {
+        var normalizedText = userText.Trim().ToLowerInvariant();
+
+        return normalizedText.Contains("двиг", StringComparison.Ordinal)
+            || normalizedText.Contains("бенз", StringComparison.Ordinal)
+            || normalizedText.Contains("дизел", StringComparison.Ordinal)
+            || normalizedText.Contains("дизель", StringComparison.Ordinal)
+            || normalizedText.Contains("дилз", StringComparison.Ordinal)
+            || normalizedText.Contains("турбо", StringComparison.Ordinal)
+            || normalizedText.Contains("турбин", StringComparison.Ordinal)
+            || Regex.IsMatch(
+                normalizedText,
+                @"(?<![\d\w])\d{1,2}(?:[.,]\d)?(?:\s*(?:литра?|л))?(?![\d\w])",
+                RegexOptions.IgnoreCase);
     }
 
     private static bool TryParseUsage(string userText, out string? usage)
@@ -384,25 +818,98 @@ public sealed class DialogService(
     private static bool TryParseEngine(string userText, out string? engine)
     {
         engine = null;
-        var normalizedText = userText.Trim().ToLowerInvariant();
+        var normalizedText = userText.Trim().ToLowerInvariant().Replace('ё', 'е');
+        var engineType = ParseEngineType(normalizedText);
+        var hasTurbo = HasTurbo(normalizedText);
         var match = Regex.Match(
             normalizedText,
-            @"(?<!\d)(?<value>\d{1,2}(?:[.,]\d)?)(?!\d)\s*(?:литра?|л)?",
+            @"(?<![\d\w])(?<value>\d{1,2}(?:[.,]\d)?)(?:\s*(?:литра?|л))?(?![\d\w])",
             RegexOptions.IgnoreCase);
+        string? volume = null;
 
-        if (!match.Success)
+        if (match.Success)
+        {
+            var value = match.Groups["value"].Value.Replace(',', '.');
+
+            if (decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var numericValue)
+                && numericValue is >= 0.6m and <= 8.5m)
+            {
+                if (!value.Contains('.', StringComparison.Ordinal))
+                {
+                    value += ".0";
+                }
+
+                volume = value;
+            }
+        }
+
+        if (volume is null && engineType is null && !hasTurbo)
         {
             return false;
         }
 
-        var value = match.Groups["value"].Value.Replace(',', '.');
+        engine = string.Join(
+            " ",
+            new[] { volume, engineType, hasTurbo ? "турбо" : null }
+                .Where(value => !string.IsNullOrWhiteSpace(value)));
 
-        if (!value.Contains('.', StringComparison.Ordinal))
-        {
-            value += ".0";
-        }
-
-        engine = value;
         return true;
     }
+
+    private static string? ParseEngineType(string normalizedText)
+    {
+        if (normalizedText.Contains("бенз", StringComparison.Ordinal))
+        {
+            return "бензин";
+        }
+
+        if (normalizedText.Contains("дизел", StringComparison.Ordinal)
+            || normalizedText.Contains("дизель", StringComparison.Ordinal)
+            || normalizedText.Contains("диз", StringComparison.Ordinal)
+            || normalizedText.Contains("дилз", StringComparison.Ordinal))
+        {
+            return "дизель";
+        }
+
+        return null;
+    }
+
+    private static bool HasTurbo(string normalizedText)
+    {
+        return normalizedText.Contains("турбо", StringComparison.Ordinal)
+            || normalizedText.Contains("турбин", StringComparison.Ordinal);
+    }
+
+    private static bool IsRecentDuplicateUserMessage(
+        long telegramUserId,
+        string userText,
+        DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(userText) || userText.StartsWith("/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var messageKey = NormalizeDuplicateMessage(userText);
+
+        if (RecentUserMessages.TryGetValue(telegramUserId, out var previousMessage)
+            && previousMessage.Text == messageKey
+            && now - previousMessage.ReceivedAt <= DuplicateMessageWindow)
+        {
+            RecentUserMessages[telegramUserId] = new RecentUserMessage(messageKey, now);
+            return true;
+        }
+
+        RecentUserMessages[telegramUserId] = new RecentUserMessage(messageKey, now);
+        return false;
+    }
+
+    private static string NormalizeDuplicateMessage(string userText)
+    {
+        return Regex.Replace(userText.Trim().ToLowerInvariant(), @"\s+", " ");
+    }
+
+    private sealed record LocalDraftUpdate(VehicleDraft Draft, bool MarkedEngineUnknown);
+
+    private sealed record RecentUserMessage(string Text, DateTimeOffset ReceivedAt);
 }

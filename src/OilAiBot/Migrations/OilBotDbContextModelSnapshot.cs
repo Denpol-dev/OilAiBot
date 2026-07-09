@@ -52,6 +52,41 @@ namespace OilAiBot.Migrations
                     b.ToTable("BotMessages", (string)null);
                 });
 
+            modelBuilder.Entity("OilAiBot.Entities.OilSelectionSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProductsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("RecommendationNote")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("TelegramUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("VehicleSummary")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TelegramUserId")
+                        .IsUnique();
+
+                    b.ToTable("OilSelectionSessions", (string)null);
+                });
+
             modelBuilder.Entity("OilAiBot.Entities.Product", b =>
                 {
                     b.Property<Guid>("Id")
@@ -150,6 +185,9 @@ namespace OilAiBot.Migrations
                     b.Property<string>("Engine")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<bool>("EngineUnknown")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("LastQuestion")
                         .HasMaxLength(64)

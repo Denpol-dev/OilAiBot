@@ -61,6 +61,7 @@ public sealed class VehicleDraftService(OilBotDbContext dbContext) : IVehicleDra
         if (parseResult.Engine is not null)
         {
             draft.Engine = parseResult.Engine;
+            draft.EngineUnknown = false;
         }
 
         if (parseResult.MileageKm is not null)
@@ -73,6 +74,22 @@ public sealed class VehicleDraftService(OilBotDbContext dbContext) : IVehicleDra
             draft.Usage = parseResult.Usage;
         }
 
+        draft.LastQuestion = GetNextQuestionName(draft);
+        draft.UpdatedAt = DateTimeOffset.UtcNow;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return draft;
+    }
+
+    public async Task<VehicleDraft> MarkEngineUnknownAsync(
+        long telegramUserId,
+        CancellationToken cancellationToken)
+    {
+        var draft = await GetOrCreateAsync(telegramUserId, cancellationToken);
+
+        draft.Engine = null;
+        draft.EngineUnknown = true;
         draft.LastQuestion = GetNextQuestionName(draft);
         draft.UpdatedAt = DateTimeOffset.UtcNow;
 
@@ -103,7 +120,7 @@ public sealed class VehicleDraftService(OilBotDbContext dbContext) : IVehicleDra
             return DraftQuestionNames.BrandModelYear;
         }
 
-        if (draft.Engine is null)
+        if (draft.Engine is null && !draft.EngineUnknown)
         {
             return DraftQuestionNames.Engine;
         }

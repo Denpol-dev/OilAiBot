@@ -11,11 +11,14 @@ public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) :
 
     public DbSet<Product> Products => Set<Product>();
 
+    public DbSet<OilSelectionSession> OilSelectionSessions => Set<OilSelectionSession>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureBotMessage(modelBuilder);
         ConfigureVehicleDraft(modelBuilder);
         ConfigureProduct(modelBuilder);
+        ConfigureOilSelectionSession(modelBuilder);
     }
 
     private static void ConfigureBotMessage(ModelBuilder modelBuilder)
@@ -57,6 +60,9 @@ public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) :
 
         vehicleDraft.Property(draft => draft.Engine)
             .HasMaxLength(128);
+
+        vehicleDraft.Property(draft => draft.EngineUnknown)
+            .IsRequired();
 
         vehicleDraft.Property(draft => draft.Usage)
             .HasMaxLength(64);
@@ -125,5 +131,34 @@ public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) :
         product.HasIndex(item => item.Brand);
         product.HasIndex(item => item.Category);
         product.HasIndex(item => item.Viscosity);
+    }
+
+    private static void ConfigureOilSelectionSession(ModelBuilder modelBuilder)
+    {
+        var session = modelBuilder.Entity<OilSelectionSession>();
+
+        session.ToTable("OilSelectionSessions");
+        session.HasKey(item => item.Id);
+
+        session.Property(item => item.TelegramUserId)
+            .IsRequired();
+
+        session.Property(item => item.VehicleSummary)
+            .IsRequired();
+
+        session.Property(item => item.RecommendationNote)
+            .IsRequired();
+
+        session.Property(item => item.ProductsJson)
+            .IsRequired();
+
+        session.Property(item => item.CreatedAt)
+            .IsRequired();
+
+        session.Property(item => item.UpdatedAt)
+            .IsRequired();
+
+        session.HasIndex(item => item.TelegramUserId)
+            .IsUnique();
     }
 }

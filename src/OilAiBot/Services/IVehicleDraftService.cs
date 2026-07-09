@@ -12,5 +12,7 @@ public interface IVehicleDraftService
         CarInfoParseResult parseResult,
         CancellationToken cancellationToken);
 
+    Task<VehicleDraft> MarkEngineUnknownAsync(long telegramUserId, CancellationToken cancellationToken);
+
     Task ClearAsync(long telegramUserId, CancellationToken cancellationToken);
 }

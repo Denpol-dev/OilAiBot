@@ -14,6 +14,8 @@ public sealed class VehicleDraft
 
     public string? Engine { get; set; }
 
+    public bool EngineUnknown { get; set; }
+
     public int? MileageKm { get; set; }
 
     public string? Usage { get; set; }

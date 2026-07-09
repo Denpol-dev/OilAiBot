@@ -31,8 +31,22 @@ builder.Services.AddHttpClient<ICarInfoParser, OllamaCarInfoParser>((serviceProv
     httpClient.BaseAddress = new Uri(ollamaOptions.BaseUrl.TrimEnd('/') + "/");
 });
 
+builder.Services.AddHttpClient<IAssistantReplyWriter, OllamaAssistantReplyWriter>((serviceProvider, httpClient) =>
+{
+    var ollamaOptions = serviceProvider.GetRequiredService<IOptions<OllamaOptions>>().Value;
+
+    if (string.IsNullOrWhiteSpace(ollamaOptions.BaseUrl))
+    {
+        throw new InvalidOperationException("Ollama BaseUrl is not configured.");
+    }
+
+    httpClient.BaseAddress = new Uri(ollamaOptions.BaseUrl.TrimEnd('/') + "/");
+});
+
 builder.Services.AddHttpClient<IProductImportService, ProductImportService>();
 builder.Services.AddScoped<IVehicleDraftService, VehicleDraftService>();
+builder.Services.AddScoped<IOilSelectionService, OilSelectionService>();
+builder.Services.AddScoped<IOilSelectionSessionService, OilSelectionSessionService>();
 builder.Services.AddScoped<IDialogService, DialogService>();
 
 builder.Services.AddSingleton<ITelegramBotClient>(serviceProvider =>
