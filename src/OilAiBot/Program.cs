@@ -12,6 +12,8 @@ builder.Services.Configure<TelegramOptions>(
     builder.Configuration.GetSection(TelegramOptions.SectionName));
 builder.Services.Configure<OllamaOptions>(
     builder.Configuration.GetSection(OllamaOptions.SectionName));
+builder.Services.Configure<ManagerNotificationOptions>(
+    builder.Configuration.GetSection(ManagerNotificationOptions.SectionName));
 
 var postgresConnectionString = builder.Configuration.GetConnectionString("Postgres")
     ?? throw new InvalidOperationException("Connection string 'Postgres' is not configured.");
@@ -52,6 +54,7 @@ builder.Services.AddHttpClient<IVinDecoderService, VinDecoderService>(httpClient
 builder.Services.AddScoped<IVehicleDraftService, VehicleDraftService>();
 builder.Services.AddScoped<IOilSelectionService, OilSelectionService>();
 builder.Services.AddScoped<IOilSelectionSessionService, OilSelectionSessionService>();
+builder.Services.AddScoped<IManagerNotificationService, ManagerNotificationService>();
 builder.Services.AddScoped<IDialogService, DialogService>();
 
 builder.Services.AddSingleton<ITelegramBotClient>(serviceProvider =>

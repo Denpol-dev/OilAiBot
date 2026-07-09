@@ -136,7 +136,8 @@ public sealed class OilSelectionService(
 
     private static int GetDieselRank(Product product)
     {
-        return GetDieselViscosityRank(product)
+        return GetBrandRank(product)
+            + GetDieselViscosityRank(product)
             + GetDieselAceaSpecRank(product)
             + GetDieselTextRank(product)
             + GetDieselIlsacSpecRank(product)
@@ -145,11 +146,29 @@ public sealed class OilSelectionService(
 
     private static int GetGasolineOrUnknownRank(Product product)
     {
-        return GetGasolineOrUnknownViscosityRank(product)
+        return GetBrandRank(product)
+            + GetGasolineOrUnknownViscosityRank(product)
             + GetGasolineOrUnknownAceaSpecRank(product)
             + GetApiSpecRank(product)
             + GetGasolineOrUnknownIlsacSpecRank(product)
             + GetLinkRank(product);
+    }
+
+    private static int GetBrandRank(Product product)
+    {
+        var brand = product.Brand ?? string.Empty;
+        var name = product.Name;
+        var text = $"{brand} {name}";
+
+        if (text.Contains("Repsol", StringComparison.OrdinalIgnoreCase)
+            || Regex.IsMatch(text, @"(?<![A-ZА-Я0-9])RP(?![A-ZА-Я0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || name.Contains("Leader", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Elite", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        return text.Contains("Lopal", StringComparison.OrdinalIgnoreCase) ? 50 : 150;
     }
 
     private static int GetDieselViscosityRank(Product product)

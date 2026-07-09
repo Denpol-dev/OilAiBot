@@ -74,6 +74,8 @@ public sealed class OllamaAssistantReplyWriter(
         "Если context.intent = ShowCompleteDraft, не спрашивай бесконечно \"Продолжить предварительный подбор?\". " +
         "Если context.intent = ShowOilSelection, покажи найденные товары из context.oilProducts. " +
         "Если context.intent = ShowOilSelection, подбор уже выполнен. Не спрашивай \"Продолжить подбор?\" " +
+        "Если context.intent = ShowOilSelection и context.managerNotificationSent = true, можно написать, что подбор передан менеджеру для проверки совместимости и наличия. " +
+        "Если context.managerNotificationSent = false, не говори, что подбор передан менеджеру. " +
         "Если context.intent != ShowOilSelection, не перечисляй товары и не говори, что подбор уже завершён. " +
         "После ShowOilSelection можно завершить фразой: \"Если хотите, могу помочь выбрать один вариант или объяснить разницу между ними.\" " +
         "Если context.intent = DiscussOilSelection, пользователь задаёт вопрос по уже показанным вариантам масла. " +
@@ -256,6 +258,11 @@ public sealed class OllamaAssistantReplyWriter(
             lines.Add("Подходящих товаров в каталоге пока не нашёл.");
             lines.Add(string.Empty);
             lines.Add("Это предварительный подбор. Для точной покупки лучше сверить двигатель и допуск по VIN или руководству.");
+            if (context.ManagerNotificationSent)
+            {
+                lines.Add("Я передал подбор менеджеру. Он сможет проверить совместимость и подсказать по наличию. Если хотите, оставьте телефон — так будет проще связаться.");
+            }
+
             lines.Add("Если хотите, могу помочь выбрать один вариант или объяснить разницу между ними.");
             return string.Join("\n", lines);
         }
@@ -272,6 +279,11 @@ public sealed class OllamaAssistantReplyWriter(
 
         lines.Add(string.Empty);
         lines.Add("Это предварительный подбор. Для точной покупки лучше сверить двигатель и допуск по VIN или руководству.");
+        if (context.ManagerNotificationSent)
+        {
+            lines.Add("Я передал подбор менеджеру. Он сможет проверить совместимость и подсказать по наличию. Если хотите, оставьте телефон — так будет проще связаться.");
+        }
+
         lines.Add("Если хотите, могу помочь выбрать один вариант или объяснить разницу между ними.");
 
         return string.Join("\n", lines);
@@ -517,6 +529,11 @@ public sealed class OllamaAssistantReplyWriter(
             return true;
         }
 
+        if (!context.ManagerNotificationSent && ContainsManagerNotificationClaim(content))
+        {
+            return true;
+        }
+
         if (context.Intent != AssistantReplyIntent.ShowOilSelection
             && ContainsCompletedSelectionClaim(content))
         {
@@ -570,6 +587,17 @@ public sealed class OllamaAssistantReplyWriter(
         return normalizedContent.Contains("подбор выполнен", StringComparison.Ordinal)
             || normalizedContent.Contains("подбор заверш", StringComparison.Ordinal)
             || normalizedContent.Contains("подбор уже выполнен", StringComparison.Ordinal);
+    }
+
+    private static bool ContainsManagerNotificationClaim(string content)
+    {
+        var normalizedContent = content.ToLowerInvariant();
+
+        return normalizedContent.Contains("передал подбор менеджеру", StringComparison.Ordinal)
+            || normalizedContent.Contains("передала подбор менеджеру", StringComparison.Ordinal)
+            || normalizedContent.Contains("передан менеджеру", StringComparison.Ordinal)
+            || normalizedContent.Contains("отправил менеджеру", StringComparison.Ordinal)
+            || normalizedContent.Contains("отправила менеджеру", StringComparison.Ordinal);
     }
 
     private static bool ContainsFutureProductDisplayClaim(string content)

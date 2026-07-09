@@ -17,6 +17,7 @@ public sealed class DialogService(
     IProductImportService productImportService,
     IOilSelectionService oilSelectionService,
     IOilSelectionSessionService oilSelectionSessionService,
+    IManagerNotificationService managerNotificationService,
     IAssistantReplyWriter assistantReplyWriter,
     OilBotDbContext dbContext,
     ILogger<DialogService> logger) : IDialogService
@@ -31,11 +32,23 @@ public sealed class DialogService(
         PropertyNameCaseInsensitive = true
     };
 
-    public async Task<string> ProcessUserMessageAsync(
+    public Task<string> ProcessUserMessageAsync(
         long telegramUserId,
         string userText,
         CancellationToken cancellationToken)
     {
+        return ProcessUserMessageAsync(
+            new TelegramUserContext(telegramUserId),
+            userText,
+            cancellationToken);
+    }
+
+    public async Task<string> ProcessUserMessageAsync(
+        TelegramUserContext userContext,
+        string userText,
+        CancellationToken cancellationToken)
+    {
+        var telegramUserId = userContext.TelegramUserId;
         var normalizedText = userText.Trim();
 
         if (normalizedText.Equals("/start", StringComparison.OrdinalIgnoreCase))
@@ -111,7 +124,7 @@ public sealed class DialogService(
         if (normalizedText.Equals("/select-oil", StringComparison.OrdinalIgnoreCase))
         {
             return await HandleFastOilSelectionRequestAsync(
-                telegramUserId,
+                userContext,
                 currentDraft,
                 userText,
                 selectionRequested: true,
@@ -224,7 +237,7 @@ public sealed class DialogService(
         if (selectionRequested)
         {
             return await HandleFastOilSelectionRequestAsync(
-                telegramUserId,
+                userContext,
                 currentDraft,
                 userText,
                 selectionRequested: true,
@@ -313,17 +326,55 @@ public sealed class DialogService(
     }
 
     private async Task<string> WriteOilSelectionReplyAsync(
-        long telegramUserId,
+        TelegramUserContext userContext,
         VehicleDraft draft,
         string userText,
         CancellationToken cancellationToken)
     {
         var selectionResult = await oilSelectionService.SelectEngineOilAsync(draft, cancellationToken);
         await oilSelectionSessionService.SaveAsync(
-            telegramUserId,
+            userContext.TelegramUserId,
             draft,
             selectionResult,
             cancellationToken);
+
+        var managerNotificationSent = false;
+        string? managerNotificationError = null;
+
+        try
+        {
+            var notificationResult = await managerNotificationService.SendOilSelectionLeadAsync(
+                new ManagerLeadContext
+                {
+                    TelegramUserId = userContext.TelegramUserId,
+                    TelegramUsername = userContext.Username,
+                    TelegramFirstName = userContext.FirstName,
+                    TelegramLastName = userContext.LastName,
+                    Draft = draft,
+                    SelectionResult = selectionResult,
+                    ClientMessage = userText
+                },
+                cancellationToken);
+
+            managerNotificationSent = notificationResult.IsSuccess && notificationResult.LeadId is not null;
+
+            if (!notificationResult.IsSuccess)
+            {
+                managerNotificationError = notificationResult.ErrorMessage;
+                logger.LogWarning(
+                    "Manager notification failed for user {TelegramUserId}: {Error}",
+                    userContext.TelegramUserId,
+                    notificationResult.ErrorMessage);
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            managerNotificationError = exception.Message;
+            logger.LogError(
+                exception,
+                "Unexpected manager notification error for user {TelegramUserId}",
+                userContext.TelegramUserId);
+        }
 
         return await WriteReplyAsync(
             CreateReplyContext(
@@ -331,17 +382,21 @@ public sealed class DialogService(
                 userText,
                 draft,
                 oilProducts: selectionResult.Products,
-                recommendationNote: selectionResult.RecommendationNote),
+                recommendationNote: selectionResult.RecommendationNote,
+                managerNotificationSent: managerNotificationSent,
+                managerNotificationError: managerNotificationError),
             cancellationToken);
     }
 
     private async Task<string> HandleFastOilSelectionRequestAsync(
-        long telegramUserId,
+        TelegramUserContext userContext,
         VehicleDraft currentDraft,
         string userText,
         bool selectionRequested,
         CancellationToken cancellationToken)
     {
+        var telegramUserId = userContext.TelegramUserId;
+
         if (currentDraft.Brand is null || currentDraft.Model is null || currentDraft.Year is null)
         {
             return await WriteReplyAsync(
@@ -388,7 +443,7 @@ public sealed class DialogService(
         }
 
         return await WriteOilSelectionReplyAsync(
-            telegramUserId,
+            userContext,
             currentDraft,
             userText,
             cancellationToken);
@@ -591,7 +646,9 @@ public sealed class DialogService(
         string? vinMasked = null,
         string? fuelType = null,
         string? vehicleType = null,
-        string? bodyClass = null)
+        string? bodyClass = null,
+        bool managerNotificationSent = false,
+        string? managerNotificationError = null)
     {
         return new AssistantReplyContext
         {
@@ -611,6 +668,8 @@ public sealed class DialogService(
             FuelType = fuelType,
             VehicleType = vehicleType,
             BodyClass = bodyClass,
+            ManagerNotificationSent = managerNotificationSent,
+            ManagerNotificationError = managerNotificationError,
             ErrorMessage = errorMessage,
             OilProducts = oilProducts,
             RecommendationNote = recommendationNote

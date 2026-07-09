@@ -13,12 +13,15 @@ public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) :
 
     public DbSet<OilSelectionSession> OilSelectionSessions => Set<OilSelectionSession>();
 
+    public DbSet<ManagerLead> ManagerLeads => Set<ManagerLead>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         ConfigureBotMessage(modelBuilder);
         ConfigureVehicleDraft(modelBuilder);
         ConfigureProduct(modelBuilder);
         ConfigureOilSelectionSession(modelBuilder);
+        ConfigureManagerLead(modelBuilder);
     }
 
     private static void ConfigureBotMessage(ModelBuilder modelBuilder)
@@ -160,5 +163,49 @@ public sealed class OilBotDbContext(DbContextOptions<OilBotDbContext> options) :
 
         session.HasIndex(item => item.TelegramUserId)
             .IsUnique();
+    }
+
+    private static void ConfigureManagerLead(ModelBuilder modelBuilder)
+    {
+        var lead = modelBuilder.Entity<ManagerLead>();
+
+        lead.ToTable("ManagerLeads");
+        lead.HasKey(item => item.Id);
+
+        lead.Property(item => item.TelegramUserId)
+            .IsRequired();
+
+        lead.Property(item => item.TelegramUsername)
+            .HasMaxLength(128);
+
+        lead.Property(item => item.TelegramFirstName)
+            .HasMaxLength(128);
+
+        lead.Property(item => item.TelegramLastName)
+            .HasMaxLength(128);
+
+        lead.Property(item => item.VehicleSummary)
+            .IsRequired();
+
+        lead.Property(item => item.ProductsJson)
+            .IsRequired();
+
+        lead.Property(item => item.ManagerEmails)
+            .IsRequired();
+
+        lead.Property(item => item.Status)
+            .IsRequired()
+            .HasMaxLength(64);
+
+        lead.Property(item => item.CreatedAt)
+            .IsRequired();
+
+        lead.Property(item => item.UpdatedAt)
+            .IsRequired();
+
+        lead.HasIndex(item => item.TelegramUserId);
+        lead.HasIndex(item => item.Status);
+        lead.HasIndex(item => item.CreatedAt);
+        lead.HasIndex(item => item.SentAt);
     }
 }

@@ -34,6 +34,10 @@ public sealed class AssistantReplyContext
 
     public string? BodyClass { get; set; }
 
+    public bool ManagerNotificationSent { get; set; }
+
+    public string? ManagerNotificationError { get; set; }
+
     public int? ProductsImported { get; set; }
 
     public int? ProductsUpdated { get; set; }

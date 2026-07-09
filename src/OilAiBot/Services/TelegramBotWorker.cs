@@ -1,5 +1,6 @@
 using OilAiBot.Data;
 using OilAiBot.Entities;
+using OilAiBot.Models;
 using Telegram.Bot;
 using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
@@ -55,15 +56,22 @@ public sealed class TelegramBotWorker(
         }
 
         var telegramUserId = message.From?.Id ?? message.Chat.Id;
+        var userContext = new TelegramUserContext(
+            TelegramUserId: telegramUserId,
+            Username: message.From?.Username ?? message.Chat.Username,
+            FirstName: message.From?.FirstName ?? message.Chat.FirstName,
+            LastName: message.From?.LastName ?? message.Chat.LastName);
+
+        var safeUserTextForLog = SanitizeVinForLog(userText);
 
         logger.LogInformation(
             "Received Telegram text message from user {TelegramUserId}: {Text}",
             telegramUserId,
-            userText);
+            safeUserTextForLog);
 
-        await SaveMessageAsync(telegramUserId, UserRole, userText, cancellationToken);
+        await SaveMessageAsync(telegramUserId, UserRole, safeUserTextForLog, cancellationToken);
 
-        var answerText = await GetAnswerTextAsync(telegramUserId, userText, cancellationToken);
+        var answerText = await GetAnswerTextAsync(userContext, userText, cancellationToken);
 
         await client.SendMessage(
             chatId: message.Chat.Id,
@@ -89,7 +97,7 @@ public sealed class TelegramBotWorker(
     }
 
     private async Task<string> GetAnswerTextAsync(
-        long telegramUserId,
+        TelegramUserContext userContext,
         string userText,
         CancellationToken cancellationToken)
     {
@@ -97,7 +105,7 @@ public sealed class TelegramBotWorker(
         var dialogService = scope.ServiceProvider.GetRequiredService<IDialogService>();
 
         return await dialogService.ProcessUserMessageAsync(
-            telegramUserId,
+            userContext,
             userText,
             cancellationToken);
     }
@@ -120,5 +128,20 @@ public sealed class TelegramBotWorker(
         });
 
         await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    private static string SanitizeVinForLog(string text)
+    {
+        return System.Text.RegularExpressions.Regex.Replace(
+            text,
+            @"(?<![A-Z0-9])(?<candidate>[A-Z0-9][A-Z0-9-]{16,})(?![A-Z0-9])",
+            match =>
+            {
+                var normalizedVin = VinDecoderService.NormalizeVin(match.Groups["candidate"].Value);
+                return VinDecoderService.TryValidateVin(normalizedVin, out _)
+                    ? VinDecoderService.MaskVin(normalizedVin)
+                    : match.Value;
+            },
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     }
 }
